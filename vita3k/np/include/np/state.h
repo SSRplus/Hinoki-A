@@ -31,6 +31,8 @@
 struct SceNpServiceStateCallback {
     Address pc;
     Address data;
+    bool delivered = false;
+    uint32_t last_state = 0;
 };
 
 using np_callbacks = std::map<int, SceNpServiceStateCallback>;
