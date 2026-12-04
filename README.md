@@ -75,7 +75,10 @@ Every game you add lands in one library, and Hinoki starts the right emulator fo
 | 🔄 **Updates in the app** | Hinoki finds new releases on its own and hands them to LiveContainer, TrollStore, SideStore or AltStore to install over the current copy, keeping games and saves. |
 | 🩺 **Crash reports** | If a game crashes, the next launch shows what happened. **Report a problem** bundles the logs, crash report, device and settings into one file for the Discord. |
 | ✅ **Knows your games** | Games with known issues get recommended settings automatically from an online fixes list ([`dist/game-fixes.txt`](dist/game-fixes.txt)). |
-| 🌍 **In your language** | English, Spanish, French, German, Italian, Brazilian Portuguese, Simplified Chinese and Japanese. |
+| 👥 **Community compatibility** | Each game's page shows how it runs for other players, from the reports on [Hinoki's website](https://oledz-i.github.io/Hinoki/compat.html). **Report how it runs** opens the form with the game, device, iOS, Hinoki version and the game's settings filled in, and **Use the settings players recommend** applies the settings from the newest good report in one tap. |
+| 📥 **Firmware in one tap** | **Download from PlayStation** fetches the PS Vita firmware and font package from Sony's update servers and installs them. |
+| ✨ **What's new** | After an update, Hinoki shows what changed (also in Settings → About). |
+| 🌍 **In your language** | English, Spanish, French, German, Italian, Brazilian Portuguese, Simplified Chinese and Japanese. Help translate: see [TRANSLATING.md](TRANSLATING.md). |
 
 ## Requirements
 
@@ -115,7 +118,7 @@ The status pill turns green (**JIT ready**) once Hinoki has set up its JIT memor
 
 ## Getting started
 
-1. **Firmware.** For PS Vita games, download the Vita firmware (`PSVUPDAT.PUP`) and fonts (`PSP2UPDAT.PUP`) from PlayStation's site. Tap **+** → **Files** and pick them.
+1. **Firmware.** For PS Vita games, tap **Download from PlayStation** in the setup guide or Content Manager: Hinoki downloads the Vita firmware (`PSVUPDAT.PUP`) and fonts (`PSP2UPDAT.PUP`) from PlayStation's servers and installs them. Have the files already? Tap **+** → **Files** and pick them.
 2. **Games.** Use the same **+** button for `.vpk`, `.pkg`, `.zip` or a dumped game folder. You can also share a file to Hinoki (**Open in Hinoki** in Files or Safari), or drop files into **Files → On My iPhone → Hinoki → Import**.
 3. **Updates & DLC.** Install the game first, then its update and DLC `.pkg`s, one at a time or together in a zip or folder. Hinoki sorts them so the game always goes in first.
 4. **3DS games.** Add `.3ds`/`.cci`, `.cia`, `.cxi` or `.3dsx` files with the same **+** button. Decrypted dumps play right away; for encrypted ones, add `aes_keys.txt` (and `seeddb.bin` if you have it) in **Settings → Nintendo 3DS → Keys**.
