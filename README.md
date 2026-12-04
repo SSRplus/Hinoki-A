@@ -45,6 +45,7 @@ Every game you add lands in one library, and Hinoki starts the right emulator fo
 | 📦 **Installs everything** | `.pkg`, `.vpk`, `.zip`, dumped folders and Vitamin dumps, including **updates and DLC**. A zip full of `.pkg`s installs in the right order: game → update → DLC. Updates don't ask for a zRIF. |
 | 🛠 **Per-game everything** | Settings, community **patches**, **cheats** (VitaCheat database built in), **mods** (rePatch layout), updates & DLC and save backups, all from one sheet. |
 | 🚀 **Performance options** | 60 FPS mode, Fast CPU, upscaling up to 4×, an experimental widescreen mode, background shader compilation and a shader cache kept between sessions. |
+| 💾 **Save states (experimental)** | Six slots per game from the in-game menu, each with a picture of the screen, plus an undo for the last load. A state can be saved at most moments of play: the game pauses for a second, and saving waits for a video, a system dialog or a network connection to close. |
 
 ### Nintendo 3DS
 
@@ -193,6 +194,7 @@ If Hinoki is useful to you, you can buy me a coffee on **[Ko-fi](https://ko-fi.c
 - **[Tsubomi](https://github.com/125hz/Tsubomi)** by **125hz**: the iOS 26 JIT implementation and JIT region pool, guest memory pre-reservation, the iOS audio session setup and the high-density game window.
 - **[MrBouza](https://github.com/MrBouza)**: fixed FSR on iOS (PR #1), the on-screen keyboard for game text input (PR #2), game audio after switching apps (PR #3), fewer JIT caches on low-memory devices (PR #4), the widescreen mode (PR #5) and the in-game performance overlay switch (PR #6), and fixed the 16 MB JIT cache limit.
 - **MeloNX** by **Stossy11**: the RAM helper approach (memory lent by helper processes) and the one-tap JIT enabler links.
+- **[Vita3K Enhanced (Unofficial)](https://github.com/mohawku-bit/Vita3K-Enhanced-Unofficial)** by **mohawku-bit**: the experimental quick states that Vita save states build on (the inventory of the emulator objects kept in game memory, stopping at a frame boundary, and the NGS audio payload). Also GPL.
 - **[Vita3K-Plus](https://github.com/nckstwrt/Vita3K-Plus)** by **nckstwrt**: many game compatibility fixes (graphics, audio, saves, timing) ported from this Vita3K fork. Also GPL.
 - **[xdelta3](https://github.com/jmacd/xdelta)** by Joshua MacDonald (the patcher), **[XZ Utils](https://github.com/tukaani-project/xz)** (liblzma), **[7-Zip / LZMA SDK](https://www.7-zip.org/sdk.html)** by Igor Pavlov (`.7z` support), and **[zstd](https://github.com/facebook/zstd)**.
 - The modders and translators whose work is listed in the mod catalog. The catalog links to their releases; nothing is rehosted.
