@@ -106,6 +106,12 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
                     params->buffer_params[state->current_buffer].buffer.address());
             }
         } else {
+            // A superframe cut by the end of the buffer does not continue at its start.
+            if (!logical->superframe_staging.empty()) {
+                logical->superframe_staging.clear();
+                runtime->decoder->flush();
+                std::memset(&logical->saved_state, 0, sizeof(logical->saved_state));
+            }
             data.invoke_callback(kern, mem, thread_id, SCE_NGS_AT9_LOOPED_BUFFER, logical->current_loop_count,
                 params->buffer_params[state->current_buffer].buffer.address());
         }
