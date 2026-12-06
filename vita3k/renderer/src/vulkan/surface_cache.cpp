@@ -1417,6 +1417,7 @@ Framebuffer &VKSurfaceCache::retrieve_framebuffer_handle(MemState &mem, SceGxmCo
     if (color) {
         color_result = retrieve_color_surface_for_framebuffer(mem, color);
     } else {
+        last_written_surface = nullptr;
         color_result.view = target->color.view;
         color_result.base_image = &target->color;
     }
@@ -1536,8 +1537,11 @@ bool VKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
             surface_cmd = vkutil::create_single_time_command(state.device, state.multithread_command_pool);
 
             context.render_cmd = surface_cmd;
+            // the surface of the scene being drawn is still to be written back
+            ColorSurfaceCacheInfo *const scene_surface = last_written_surface;
             last_written_surface = &surface;
             returned_info = perform_surface_sync();
+            last_written_surface = scene_surface;
             context.render_cmd = prev_cmd;
 
             surface_cmd.end();
