@@ -1,0 +1,70 @@
+name: macOS
+
+# Hinoki for Mac (Apple Silicon): the desktop Vita3K frontend on the Hinoki core, MoltenVK,
+# MetalFX and frame generation. Builds on pushes to the mac branch, or by hand.
+on:
+  push:
+    branches: ['mac']
+    paths-ignore:
+      - '**.md'
+      - 'site/**'
+      - 'worker/**'
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_CONFIG: Release
+  QT_VERSION: '6.11.0'
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+
+jobs:
+  mac:
+    name: Build Mac app (arm64)
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Restore ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/ccache
+          key: mac-arm64-${{ github.sha }}
+          restore-keys: |
+            mac-arm64-
+
+      - name: Set up build environment
+        run: bash ./.ci/setup-macos.sh
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: ${{ env.QT_VERSION }}
+          modules: qtmultimedia
+          cache: true
+          install-deps: 'false'
+
+      - name: Build
+        run: bash ./.ci/build-desktop.sh --preset ci-macos-arm64 --config ${{ env.BUILD_CONFIG }}
+
+      - name: Package
+        run: |
+          echo "GIT_SHORT_SHA=$(git rev-parse --short HEAD)" >> "$GITHUB_ENV"
+          bash ./.ci/package-desktop.sh --platform macos-arm64 --preset ci-macos-arm64 --config ${{ env.BUILD_CONFIG }} --output-dir artifacts/hinoki-mac
+
+      - name: ccache statistics
+        if: always()
+        run: ccache -s || true
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: hinoki-mac-arm64-${{ github.sha }}
+          path: artifacts/hinoki-mac

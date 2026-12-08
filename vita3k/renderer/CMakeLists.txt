@@ -62,7 +62,7 @@ if(APPLE)
 	if(IOS)
 		target_link_libraries(renderer PRIVATE "-framework QuartzCore" "-framework UIKit" "-framework Metal" "-framework MetalFX")
 	else()
-		target_link_libraries(renderer PRIVATE "-framework QuartzCore" "-framework Cocoa")
+		target_link_libraries(renderer PRIVATE "-framework QuartzCore" "-framework Cocoa" "-framework Metal" "-framework MetalFX")
 	endif()
 endif()
 
