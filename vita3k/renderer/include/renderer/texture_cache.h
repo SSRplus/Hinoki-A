@@ -44,7 +44,7 @@ struct YUVConversionCache {
 };
 
 enum class Backend : uint32_t;
-#if defined(VITA3K_PLATFORM_IOS)
+#if defined(__APPLE__)
 // Slots, not memory (the memory budget in TextureCache limits that): Persona 4 Golden filled 1024 within
 // 15 minutes, and Killzone Mercenary filled 2048 within 30 seconds of a level (368 MiB of a 1275 MiB
 // budget). Once all slots are taken every new texture throws out one the frame still needs, which is

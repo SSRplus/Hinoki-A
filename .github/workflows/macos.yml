@@ -90,6 +90,8 @@ jobs:
       - name: Boot test (VitaAutotests)
         id: boot
         continue-on-error: true
+        # The first full run took an hour on one job; three at a time, and never longer than this
+        timeout-minutes: 30
         env:
           VITA3K: build/ci-macos-arm64/bin/Release/Vita3K.app/Contents/MacOS/Vita3K
           VITA3K_ARGS: -B Vulkan
@@ -106,7 +108,7 @@ jobs:
             grep -qx "$name" <<<"$names" && echo "$line" >> expectations-mac.txt
           done < tools/autotests/expectations.txt
           set +e
-          python3 tools/autotests/run.py --jobs 1 --expectations expectations-mac.txt "$PWD/autotests" > boot-test.txt 2>&1
+          python3 tools/autotests/run.py --jobs 3 --expectations expectations-mac.txt "$PWD/autotests" > boot-test.txt 2>&1
           code=$?
           tail -80 boot-test.txt
           exit $code

@@ -122,6 +122,16 @@
 #define HINOKI_METALFX_FILTER
 #endif
 
+// The Mac build is Hinoki: its windows say so ("Hinoki v0.2.1 ..." instead of "Vita3K v0.2.1 ...")
+static QString app_window_title() {
+    std::string title = window_title;
+#ifdef __APPLE__
+    if (title.rfind("Vita3K", 0) == 0)
+        title.replace(0, 6, "Hinoki");
+#endif
+    return QString::fromStdString(title);
+}
+
 #if defined(HAVE_X11) || defined(HAVE_WAYLAND)
 #include <qpa/qplatformnativeinterface.h>
 #endif
@@ -181,7 +191,7 @@ MainWindow::~MainWindow() {
 void MainWindow::changeEvent(QEvent *event) {
     if (event->type() == QEvent::LanguageChange) {
         m_ui->retranslateUi(this);
-        setWindowTitle(QString::fromStdString(window_title));
+        setWindowTitle(app_window_title());
         refresh_emulation_actions();
         refresh_status_bar();
         update_update_available_button();
@@ -401,7 +411,7 @@ void MainWindow::initialize() {
 
     this->resize(1280, 720);
     this->setWindowIcon(QIcon(":/org.vita3k.vita3k.svg"));
-    this->setWindowTitle(QString::fromStdString(window_title));
+    this->setWindowTitle(app_window_title());
 
     emuenv.compat.log_compat_warn = emuenv.cfg.log_compat_warn;
     m_game_compat = new GameCompatibility(emuenv.compat, emuenv.cache_path.native(), this);
@@ -1230,7 +1240,7 @@ void MainWindow::show_live_area(const std::string &title_id) {
     m_game_container = m_live_area_widget;
 
     m_live_area_widget->setTitle(tr("%1 | %2 (%3)")
-            .arg(QString::fromStdString(window_title),
+            .arg(app_window_title(),
                 QString::fromStdString(emuenv.current_app_title),
                 QString::fromStdString(emuenv.io.title_id)));
     m_live_area_widget->setIcon(windowIcon());

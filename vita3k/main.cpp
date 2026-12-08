@@ -76,6 +76,11 @@ int main(int argc, char *argv[]) {
 
     QCoreApplication::setOrganizationName(QStringLiteral("Vita3K"));
     QCoreApplication::setApplicationName(QStringLiteral("Vita3K"));
+#ifdef __APPLE__
+    // Shown in the menu bar and the Dock; the application name above stays Vita3K so the settings and
+    // data folders don't move
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("Hinoki"));
+#endif
 
 #ifdef TRACY_ENABLE
     ZoneScoped; // Tracy - Track main function scope

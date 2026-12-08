@@ -267,7 +267,8 @@ endif()
 if(IOS)
 	include(${CMAKE_CURRENT_SOURCE_DIR}/ios/ios_bundle.cmake)
 elseif(APPLE)
-	set(VITA3K_APPLE_ICON "${CMAKE_SOURCE_DIR}/dist/image/Vita3K.icon")
+	set(VITA3K_APPLE_ICON "${CMAKE_SOURCE_DIR}/dist/image/Hinoki.icon")
+	set(HINOKI_ICON_PNG "${CMAKE_SOURCE_DIR}/dist/image/hinoki-icon-1024.png")
 	set(VITA3K_ICON_SVG "${CMAKE_CURRENT_SOURCE_DIR}/${VITA3K_APP_ID}.svg")
 	set(MAC_ICON_OUT "${CMAKE_CURRENT_BINARY_DIR}/app_icon")
 
@@ -288,45 +289,45 @@ elseif(APPLE)
 			target_sources(vita3k PRIVATE "${VITA3K_APPLE_ICON}")
 			set_source_files_properties("${VITA3K_APPLE_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources")
 			set_target_properties(vita3k PROPERTIES
-				XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "Vita3K"
+				XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "Hinoki"
 				XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS "YES")
 		else()
-			# If not xcode generator but we have the required xcode, invoke actool manually to make an Assets.car + Vita3K.icns
+			# If not xcode generator but we have the required xcode, invoke actool manually to make an Assets.car + Hinoki.icns
 			file(GLOB_RECURSE VITA3K_ICON_DEPS LIST_DIRECTORIES true CONFIGURE_DEPENDS "${VITA3K_APPLE_ICON}/*")
 			add_custom_command(
-				OUTPUT "${MAC_ICON_OUT}/Assets.car" "${MAC_ICON_OUT}/Vita3K.icns"
+				OUTPUT "${MAC_ICON_OUT}/Assets.car" "${MAC_ICON_OUT}/Hinoki.icns"
 				COMMAND ${CMAKE_COMMAND} -E make_directory "${MAC_ICON_OUT}"
 				COMMAND actool "${VITA3K_APPLE_ICON}"
 					--compile "${MAC_ICON_OUT}"
-					--app-icon Vita3K
+					--app-icon Hinoki
 					--include-all-app-icons
 					--platform macosx
 					--target-device mac
 					--minimum-deployment-target "${CMAKE_OSX_DEPLOYMENT_TARGET}"
 					--output-partial-info-plist "${MAC_ICON_OUT}/partial.plist" # plist unused but actool won't compile the icon without it
 				DEPENDS "${VITA3K_APPLE_ICON}" ${VITA3K_ICON_DEPS}
-				COMMENT "Compiling Vita3K.icon with actool"
+				COMMENT "Compiling Hinoki.icon with actool"
 				VERBATIM)
 			set_source_files_properties(
-				"${MAC_ICON_OUT}/Assets.car" "${MAC_ICON_OUT}/Vita3K.icns"
+				"${MAC_ICON_OUT}/Assets.car" "${MAC_ICON_OUT}/Hinoki.icns"
 				PROPERTIES GENERATED TRUE MACOSX_PACKAGE_LOCATION "Resources")
-			target_sources(vita3k PRIVATE "${MAC_ICON_OUT}/Assets.car" "${MAC_ICON_OUT}/Vita3K.icns")
-			set(MACOSX_BUNDLE_ICON_FILE "Vita3K")
+			target_sources(vita3k PRIVATE "${MAC_ICON_OUT}/Assets.car" "${MAC_ICON_OUT}/Hinoki.icns")
+			set(MACOSX_BUNDLE_ICON_FILE "Hinoki")
 
 			# cmake writes the Info.plist as read only so undo it, set CFBundleIconName, redo it
 			# CFBundleIconName is the new *OS key for dynamic/Liquid Glass icons. Xcode does this automatically
 			add_custom_command(TARGET vita3k POST_BUILD
 				COMMAND chmod u+w "$<TARGET_FILE_DIR:vita3k>/../Info.plist"
-				COMMAND plutil -replace CFBundleIconName -string "Vita3K" "$<TARGET_FILE_DIR:vita3k>/../Info.plist"
+				COMMAND plutil -replace CFBundleIconName -string "Hinoki" "$<TARGET_FILE_DIR:vita3k>/../Info.plist"
 				COMMAND chmod u-w "$<TARGET_FILE_DIR:vita3k>/../Info.plist"
 				COMMENT "Setting CFBundleIconName for Assets.car icon"
 				VERBATIM)
 		endif()
 	else()
-		# Otherwise if Xcode tools are less than 26, generate an .icns from the svg so at least there's something
-		set(VITA3K_ICONSET "${MAC_ICON_OUT}/Vita3K.iconset")
+		# Otherwise if Xcode tools are less than 26, generate an .icns from Hinoki's 1024 px icon
+		set(VITA3K_ICONSET "${MAC_ICON_OUT}/Hinoki.iconset")
 		set(VITA3K_ICON_1024 "${MAC_ICON_OUT}/icon_1024.png")
-		set(VITA3K_ICNS "${MAC_ICON_OUT}/Vita3K.icns")
+		set(VITA3K_ICNS "${MAC_ICON_OUT}/Hinoki.icns")
 
 		set(VITA3K_ICON_CMDS "")
 		foreach(size 16 32 128 256 512)
@@ -341,17 +342,16 @@ elseif(APPLE)
 		add_custom_command(
 			OUTPUT "${VITA3K_ICNS}"
 			COMMAND ${CMAKE_COMMAND} -E make_directory "${VITA3K_ICONSET}"
-			# sips can only convert from svg on macos 13+ which is our minimum version target anyhow
-			COMMAND sips -s format png -z 1024 1024 "${VITA3K_ICON_SVG}" --out "${VITA3K_ICON_1024}"
+			COMMAND ${CMAKE_COMMAND} -E copy "${HINOKI_ICON_PNG}" "${VITA3K_ICON_1024}"
 			${VITA3K_ICON_CMDS}	# executes commands list
 			COMMAND iconutil -c icns -o "${VITA3K_ICNS}" "${VITA3K_ICONSET}"
-			DEPENDS "${VITA3K_ICON_SVG}"
-			COMMENT "Manually building ${VITA3K_APP_ID}.svg into Vita3K.icns"
+			DEPENDS "${HINOKI_ICON_PNG}"
+			COMMENT "Building hinoki-icon-1024.png into Hinoki.icns"
 			VERBATIM)
 		set_source_files_properties("${VITA3K_ICNS}" PROPERTIES
 			GENERATED TRUE MACOSX_PACKAGE_LOCATION "Resources")
 		target_sources(vita3k PRIVATE "${VITA3K_ICNS}")
-		set(MACOSX_BUNDLE_ICON_FILE "Vita3K")
+		set(MACOSX_BUNDLE_ICON_FILE "Hinoki")
 	endif()
 
 	add_custom_command(
@@ -376,7 +376,7 @@ elseif(APPLE)
 	endif()
 	set_target_properties(vita3k PROPERTIES LINK_FLAGS "-rpath @loader_path/../Frameworks/ -rpath @loader_path/../Resources/ -ld64")
 	set(MACOSX_BUNDLE_GUI_IDENTIFIER "com.github.Vita3K.Vita3K")
-	set(MACOSX_BUNDLE_BUNDLE_NAME "Vita3K")
+	set(MACOSX_BUNDLE_BUNDLE_NAME "Hinoki")
 
 	message(STATUS "MoltenVK dylib path: ${MOLTENVK_DYLIB}")
 	target_sources(vita3k PRIVATE ${MOLTENVK_DYLIB})

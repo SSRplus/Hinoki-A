@@ -77,7 +77,7 @@ SettingsCommitResult commit_settings(EmuEnvState &emuenv, const Config &desired_
 SettingsCommitResult delete_custom_settings(EmuEnvState &emuenv, const std::string &scope_app_path);
 void set_current_config(EmuEnvState &emuenv, const std::string &app_path);
 
-#if defined(VITA3K_PLATFORM_IOS)
+#if defined(__APPLE__)
 // Recommended settings for a game from the downloadable game fixes list (cache/game-fixes.txt).
 // One line per game: "<TITLE ID> key=value key=value | note". Applied when the game has no
 // settings of its own.

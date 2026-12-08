@@ -57,19 +57,24 @@ case "$PLATFORM" in
         shopt -u dotglob nullglob
         ;;
     macos-*)
-        dmg_name="vita3k-${GIT_SHORT_SHA:-$(git_short_sha)}-${PLATFORM}.dmg"
+        dmg_name="hinoki-${GIT_SHORT_SHA:-$(git_short_sha)}-${PLATFORM}.dmg"
         pushd "$build_dir" > /dev/null
+        # Shipped as Hinoki.app (the executable inside keeps its name, so the signature still holds)
+        rm -rf Hinoki.app
+        mv Vita3K.app Hinoki.app
+        volicon=Hinoki.app/Contents/Resources/Hinoki.icns
+        [ -f "$volicon" ] || volicon=$(ls Hinoki.app/Contents/Resources/*.icns | head -n 1)
         create-dmg \
-            --volname "Vita3K Installer" \
-            --volicon Vita3K.app/Contents/Resources/Vita3K.icns \
+            --volname "Hinoki" \
+            --volicon "$volicon" \
             --window-size 500 300 \
             --icon-size 100 \
-            --icon Vita3K.app 120 115 \
+            --icon Hinoki.app 120 115 \
             --app-drop-link 360 115 \
             "$dmg_name" \
-            Vita3K.app
+            Hinoki.app
         mv -f "$dmg_name" "$repo_root/$OUTPUT_DIR/"
-        rm -rf Vita3K.app
+        rm -rf Hinoki.app
         popd > /dev/null
         ;;
     windows-*)

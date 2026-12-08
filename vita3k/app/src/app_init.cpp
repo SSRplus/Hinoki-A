@@ -243,7 +243,7 @@ static Config::CurrentConfig get_runtime_current_config_after_save(
     return runtime_current;
 }
 
-#if defined(VITA3K_PLATFORM_IOS)
+#if defined(__APPLE__)
 // Used until the list has been downloaded once: dist/game-fixes.txt as it was at build time
 #if defined(HINOKI_DEFAULT_FIXES_FILE)
 static constexpr const char *DEFAULT_GAME_FIXES =
@@ -352,7 +352,7 @@ void apply_game_fix(Config::CurrentConfig &config, const GameFix &fix) {
 }
 #endif
 
-#if defined(VITA3K_PLATFORM_IOS)
+#if defined(__APPLE__)
 // Settings a game is known to need (from the Vita3K compatibility reports), used until the player
 // gives the game settings of its own
 static void apply_builtin_game_fixes(EmuEnvState &emuenv, const std::string &app_path) {
@@ -403,7 +403,7 @@ static void apply_builtin_game_fixes(EmuEnvState &emuenv, const std::string &app
 }
 #endif
 
-#if defined(VITA3K_PLATFORM_IOS)
+#if defined(__APPLE__)
 // Settings that make a game hang the GPU (and freeze the whole phone with it) are never used, even
 // when the game has settings of its own: the setting screen keeps the choice, the session overrides it
 static void apply_required_game_settings(EmuEnvState &emuenv, const std::string &app_path) {
@@ -435,9 +435,31 @@ static void apply_required_game_settings(EmuEnvState &emuenv, const std::string 
 
 void set_current_config(EmuEnvState &emuenv, const std::string &app_path) {
     config::set_current_config(emuenv.cfg, emuenv.config_path, app_path);
-#if defined(VITA3K_PLATFORM_IOS)
+#if defined(__APPLE__)
+    // Hinoki's game fixes (Gravity Rush bloom, Persona spikes, Madden...): the Mac draws through the same
+    // MoltenVK/Metal path as the iPhone, so it needs the same ones
     apply_builtin_game_fixes(emuenv, app_path);
     apply_required_game_settings(emuenv, app_path);
+#endif
+#if defined(__APPLE__) && !defined(VITA3K_PLATFORM_IOS)
+    // The renderer switches a fix line can carry (the iPhone app sets these from its bridge at launch)
+    if (!app_path.empty()) {
+        GameFix fix;
+        const bool has_fix = find_game_fix(emuenv.cache_path / "game-fixes.txt", app_path, fix);
+        const auto flag = [&](std::string_view key) {
+            if (has_fix)
+                for (const auto &[k, v] : fix.settings)
+                    if (k == key)
+                        return (v == "on" || v == "true" || v == "1" || v == "yes") ? 1 : 0;
+            return -1;
+        };
+        setenv("V3K_VERTEX_REALIGN", flag("vertex-realign") == 0 ? "0" : "1", 1);
+        setenv("V3K_CLIP_PLANES", flag("clip-planes") == 0 ? "0" : "1", 1);
+        setenv("V3K_NATIVE_PVRTC", flag("native-pvrtc") == 0 ? "0" : "1", 1);
+        setenv("V3K_PRECISE_SHADER_MATH", flag("precise-math") == 1 ? "1" : "0", 1);
+    }
+#endif
+#if defined(VITA3K_PLATFORM_IOS)
     if (const char *raw_profile = std::getenv("HINOKI_VITA_PROFILE"); raw_profile && !app_path.empty()) {
         const std::string_view profile(raw_profile);
         auto &cc = emuenv.cfg.current_config;

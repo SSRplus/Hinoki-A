@@ -32,7 +32,7 @@
 
 #include <algorithm>
 
-#if defined(VITA3K_PLATFORM_IOS)
+#if defined(__APPLE__)
 #include <sys/sysctl.h>
 #endif
 
@@ -81,6 +81,16 @@ VKTextureCache::VKTextureCache(VKState &state)
     if (!address_space::extended())
         memory_budget = 384ull << 20;
     LOG_INFO("Texture cache: up to {} MiB of graphics memory{}", memory_budget >> 20, address_space::extended() ? "" : " (small address space)");
+#elif defined(__APPLE__)
+    // Macs share one pool of memory between the CPU and the GPU, so an unbounded texture cache is RAM
+    // the whole system feels (tester's M2 Pro, 16 GB: "the ram usage is rather high"). Same rule as
+    // the phones: an eighth of the memory up to 8 GB, a sixth above, between 512 MiB and 1.5 GiB
+    uint64_t ram = 0;
+    size_t length = sizeof(ram);
+    if (sysctlbyname("hw.memsize", &ram, &length, nullptr, 0) != 0 || ram == 0)
+        ram = 8ull << 30;
+    memory_budget = std::clamp<uint64_t>(ram <= (8ull << 30) ? ram / 8 : ram / 6, 512ull << 20, 1536ull << 20);
+    LOG_INFO("Texture cache: up to {} MiB of graphics memory", memory_budget >> 20);
 #endif
 }
 

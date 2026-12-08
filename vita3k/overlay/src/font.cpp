@@ -127,6 +127,14 @@ glyph_load_setup font::get_glyph_files(language_class class_) const {
     const auto &system_dirs = fontmgr::get_system_font_dirs();
     result.lookup_font_dirs.insert(result.lookup_font_dirs.end(), system_dirs.begin(), system_dirs.end());
 
+#if defined(__APPLE__) && !defined(VITA3K_PLATFORM_IOS)
+    // Qt only reports ~/Library/Fonts, /Library/Fonts and the cryptex folder on macOS; the fonts every
+    // Mac has (Helvetica, Arial, Hiragino, Apple SD Gothic) live under /System/Library/Fonts, so
+    // without these the overlays found no font at all and drew empty black boxes
+    result.lookup_font_dirs.push_back("/System/Library/Fonts/");
+    result.lookup_font_dirs.push_back("/System/Library/Fonts/Supplemental/");
+#endif
+
     // Platform-specific hardcoded font directories
     if (system_dirs.empty()) {
 #ifdef _WIN32
@@ -176,6 +184,8 @@ glyph_load_setup font::get_glyph_files(language_class class_) const {
         result.font_names.emplace_back("Arial.ttf");
         result.font_names.emplace_back("arial.ttf");
 #ifdef __APPLE__
+        result.font_names.emplace_back("Helvetica.ttc");
+        result.font_names.emplace_back("Arial Unicode.ttf");
         result.font_names.emplace_back("DejaVuSans.ttf");
         result.font_names.emplace_back("NotoSans-Regular.ttf");
         result.font_names.emplace_back("Roboto-Regular.ttf");
@@ -212,6 +222,7 @@ glyph_load_setup font::get_glyph_files(language_class class_) const {
         result.font_names.emplace_back("SimsunExtG.ttf");
 #elif defined(__APPLE__)
         result.font_names.emplace_back("Hiragino Sans GB.ttc");
+        result.font_names.emplace_back("ヒラギノ角ゴシック W3.ttc");
         result.font_names.emplace_back("PingFang.ttc");
 #elif defined(__ANDROID__)
         result.font_names.emplace_back("NotoSansCJK-Regular.ttc");
