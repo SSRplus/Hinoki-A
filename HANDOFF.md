@@ -1,96 +1,401 @@
 # Hinoki: handoff notes
 
 Everything the previous assistant knew about this project, for whoever picks it up next.
-Current as of **4 Dec 2026, evening** (`main` at `6f2dbf01c`, the merge of the Metal 3DS renderer; CI green). Last published release: **v1.7.1** (3 Dec 2026).
-The next release is **Hinoki 2.0**, not out yet.
+Current as of **8 Dec 2026** (`main` at `10614a994`, the AltStore source update for 2.0.1; CI green).
+Last published release: **v2.0.1** (7 Dec 2026, build 448). Before it: v2.0.0 (5 Dec 2026, build 407, commit `8119038`).
 
-Read sections 0 to 3 before doing anything. Section 4 onward is reference.
+This replaces the 4 Dec handoffs (`HANDOFF.md` at `7786e5be3` and the "Hinoki 2.0 preview handoff" PDF at `027934f`).
+Part A covers everything done since then, in detail. Part B is the older reference, carried over and still valid
+unless Part A says otherwise.
+
+Read sections 0 to 2 before doing anything. Section 3 onward is reference.
 
 ---
+
+# Part A: since the 027934f preview handoff (4 Dec evening → 8 Dec)
 
 ## 0. Where things stand right now
 
-- The owner (Jayden) tests **test builds of 2.0** on his iPhone 16. Latest build: `6f2dbf01c` (CI
-  green). What he has confirmed on the device:
-  - **Save states work** (save and load, Gravity Rush), from the load-fix build onward.
-  - **Loading a state in Danganronpa: Ultra Despair Girls crashed.** No log yet. First suspect: the
-    video decoder (UDG plays videos; `videodec` is rebuilt on load without the frames it was in the
-    middle of, and AvPlayer is refused but SceVideodec isn't). Ask for the `vita3k.log` and crash
-    report right after the crash, then either fix the restore or refuse saving while a video decodes.
-  - Frame generation worked but was uneven in `5a54905`; the fixes since (hysteresis, heat rule,
-    continuous mode) are **not confirmed on the device yet**.
-- Untested on the device: continuous frame generation, MetalFX sharpening, vertical home pages, the
-  pipeline cache crash fix (Resident Evil Revelations 2 on an iPad), the macro slot fix and the squared
-  touch sticks (both from players' Discord reports), and the Metal 3DS renderer.
-- **Do not release 2.0 until the owner says so in plain words.** He decides when 2.0 ships.
-- The `docs-2.0` branch holds the README, FAQ and website changes for 2.0. **Merge it into `main` only
-  on release day** (it describes features players can't have yet).
-- Priority set by the owner: **PS Vita first for 2.0** (frame generation, MetalFX, save states, the
-  upstream sync, more Vita improvements). The 3DS side is lower priority this release.
-
-### What 2.0 contains (on `main`, unreleased)
-
-| Feature | Files | Status |
-|---|---|---|
-| One-tap firmware (PSVUPDAT/PSP2UPDAT from PlayStation's servers) | `ios/ui/FirmwareDownload.swift`, Info.plist ATS exception for `update.playstation.net` | CI green, owner used it |
-| Community compatibility in the app (status, latest report, recommended settings, prefilled report form) | `ios/ui/CommunityCompat.swift`, `ios/ui/GitHubReport.swift`, `.ci/site/build_compat.py`, `site/` | CI green |
-| What's New sheet after an update (and in Settings > About) | `ios/ui/WhatsNew.swift` | CI green |
-| Frame generation (per game, experimental; adaptive or continuous) | `renderer/src/vulkan/frame_generation.cpp`, `shaders-builtin/vulkan/fg_*.comp`, `screen_renderer.cpp`, HUD, game menu | works on device; steadiness fixes and continuous mode untested |
-| MetalFX screen filter (+ RCAS sharpening since `1696ed54a`) | `renderer/src/vulkan/metalfx_filter.cpp` (Vulkan side), `metalfx_metal.{h,mm}` (Metal side) | CI green; sharpening untested |
-| Save states (Vita, experimental) | see §2 | **save and load work on device** (Gravity Rush); loading in UDG crashed (no log yet) |
-| Upstream picks: blur/bloom at high res (#4425), leak fixes (#4419), ETC1, NAT type, surface cache 64, etc. | various | CI green |
-| 3DS core on Azahar 2127.1 | `vita3k/ios/n3ds/azahar` | CI green |
-| 3DS native Metal renderer (Neroli, opt-in) | `vita3k/ios/n3ds/azahar/metal/`, `apply.py` §3 | compiles and links; untested on device |
-| Vita home pages scroll vertically | `ios/ui/VitaHomeScreen.swift` | CI green, untested |
-| Fixes: pipeline cache crash, macro slots, squared touch sticks | `pipeline_cache.cpp`, `TouchExtras.swift`, `TouchControls.swift` | CI green, untested |
-
-Release notes for 2.0 must not name any game. Credit **Vita3K Enhanced (Unofficial) by mohawku-bit** for
-the save-state groundwork (already in the README on `docs-2.0`, in code comments and commit messages).
-
-### Later on 4 Dec 2026 (after `1696ed54a`)
-
-- **Save states load now** (`0a0725039`): every count was written as 32 bits but read as 64
-  (`Reader::count`); `state::Writer::count()` now pairs with it everywhere. The modules section was
-  also saved after GXM but read before it; saved in read order now (kernel, modules, GXM). File
-  format bumped to 2: states from earlier test builds can't be read (they never could).
-  **Rule: every count goes through `out.count()` / `in.count()`, and sections are written in the
-  order `restore()` reads them.** Still untested on a device after this fix.
-- **Continuous frame generation** (per game, `v3k.frameGenContinuous.<TID>`,
-  `v3k_set_frame_generation_continuous`): an in-between frame for every game frame, ignoring pace
-  and heat. The game menu tile cycles Off → On → Continuous. Adaptive mode now only skips a frame
-  that came within 0.2× the pace (Gravity Rush hands frames over in close pairs).
-- **CI: one job.** The 3DS core is built inside the IPA job (cached `core3ds-v1-<hash>` at
-  `artifacts-3ds`, its ccache in `$RUNNER_TEMP/ccache-azahar`). The separate job waited for a second
-  Mac on every push. Typical push: ~13 to 20 min; a change to a header everything includes
-  (`kernel/state.h`, `emuenv`) recompiles all ~1,060 files (~35 min, 0 % ccache hits). Mac runners are
-  scarce when two builds run at once; a job that never got a runner is cancelled after ~15 min: rerun it.
-- **Vita home screen pages scroll vertically** (`VitaHomeScreen.swift`: vertical paged ScrollView,
-  `VitaVerticalPager` on iOS 16, arrows up/down at the right edge).
-- **Pipeline cache crash** (`pipeline_cache.cpp`): the background save read the driver cache while
-  pipelines compiled; MoltenVK returned VK_INCOMPLETE and a size whose allocation threw
-  `std::bad_alloc` on that thread (abort). Now a manual size/data read (cap 512 MiB, 3 tries) and a
-  try/catch around the whole background save.
-- **Macros have their own slot** (`TouchMacro.slot`, 1…10, assigned by `withSlots`/`nextSlot`).
-  Layout groups `macro1…10` map to slots, not list positions; default spots come from the slot (5 to a
-  column) instead of the count. `TouchLayout.migrateMacroSlotsOnce` converts each saved landscape
-  layout once (flag `<layout key>.macroSlots`).
-- **Touch sticks are squared** (`TouchControls.swift`, `squared()`): the circle is stretched onto a
-  square like real sticks report, so full up plus a little sideways stays full up.
-- **Native Metal renderer for the 3DS core, from Neroli** (JMillz269, GPLv3+, commit `b701d94`):
-  files vendored as-is in `vita3k/ios/n3ds/azahar/metal/` (see its README), `apply.py` section 3 makes
-  the Azahar edits (GraphicsAPI::Metal = 3, `is_metal`, CMake), the core builds with
-  `-DENABLE_METAL=ON`. Opt-in: Settings › 3DS › Renderer (and per game), setting `graphics_api`
-  (2 Vulkan, 3 Metal), reset to Vulkan before each boot then the saved/game value applied. Credits in
-  the app (Neroli; Vita3K Enhanced). The format check skips that folder. It compiles and links; **not
-  run on a device yet**. Neroli's extras (frame generation hooks, MetalFX options, screen styles in
-  `renderer_metal.h`) are not wired to Hinoki's UI yet. Licence note: with this code the 3DS core is
-  GPLv3+, so the IPA as a whole is distributed under GPLv3 (fine: Vita3K and Azahar are "v2 or later").
-
----
+- **Released:** 2.0.0 (5 Dec) and 2.0.1 (7 Dec), both with the owner's explicit OK. `main` = what 2.0.1 shipped
+  plus the workflow's AltStore source commit. Nothing unreleased is waiting on `main`.
+- **AltStore source** (`dist/altstore/source.json`): 2.0.1 is listed first with `minOSVersion` **15.0**; 2.0.0 and
+  1.7.1 stay at 16.0, 1.7.0 and older at 17.4. `.ci/altstore-source.py` now writes 15.0 for every new release.
+- **Branches:** `main` is linear. The Codex preview branch (`codex/hinoki-2-preview-stability`), `metal-3ds`, `ios16`
+  and `plus-ngs` are all contained in `main`. `ui-previews` has 1 commit not in `main` (old, ignore unless asked).
+  **`docs-2.0` was never merged**: 4 commits (README: Neroli credit, save states and Vita3K Enhanced credit; FAQ:
+  frame generation and screen filters) are still only there. **The owner said not to touch `docs-2.0`.** Ask before
+  doing anything with it; the README/FAQ on `main` don't describe 2.0 features yet.
+- **Unconfirmed on a device** (CI-green only; nobody has reported back yet):
+  - the Rayman Legends game-fixes line (High accuracy on) and the Spider-Man GPU recovery rung (§2.12);
+  - the StikJIT-guide JIT changes (TXM detection, `universal.js`) and the "JIT keeps coming" retry logic (§2.10);
+  - 3DS online play, 3DS TV mode, 3DS rewind, DualSense extras, settings sync (§2.11);
+  - iOS 15 support as a whole (nobody on iOS 15 has reported yet);
+  - custom PS Vita themes, theme library, Recomp store installs;
+  - the present-fence fix for the mid-game Core Animation crash (§2.6) and the save-state input fixes (§2.7).
+- **The Spider-Man and Rayman logs/screenshots came from another user**, not the owner. Don't assume the owner's
+  iPhone 16 shows those bugs.
+- **What to watch first:** reports from iOS 15 users, from devices with TXM (iOS 26 on A15+/M2+: StikDebug's
+  `universal.js` path), and any 3DS online room report (Azahar/Citra rooms).
 
 ## 1. Owner and rules (fixed, do not break)
 
-- **Who:** Jayden (GitHub `oledz-i`). Direct, gets frustrated by repeated failures on the same game
+Everything in Part B §1 still holds. Added or sharpened since 4 Dec:
+
+- **Don't address the owner by name** (older notes used a wrong name; just say "the owner"/"you").
+- **"If I said fix, you fix":** when the owner reports a bug and says fix it, act; don't come back with a
+  question or a diagnostics-only change. But **no reckless guess fixes**: if the evidence doesn't support a change,
+  say what's unknown and what log would settle it.
+- **Keep CI waits short** (a 90–100 s poll, then report what's still running; don't sit on long builds).
+- **Nothing ships without the owner's explicit OK.** That includes the release dispatch and the AltStore
+  `minOSVersion` (it was moved 16.0 → 15.0 only at the 2.0.1 release).
+- **No game names in release notes or promo material.** (Commit messages and code comments may name games.)
+- **Every new user-facing string: all 7 languages** (de, es, fr, it, ja, pt-BR, zh-Hans; en is the key) in
+  `vita3k/ios/localization/<lang>.lproj/Localizable.strings`.
+- **Shared shader cache must stay legal** (the owner's words: "that can get fuzzy quick"). Nothing that ships
+  or downloads compiled game shaders/game data was built; don't build it without a clear legal design he approves.
+- **3DS has no RetroAchievements** (owner decision). Don't propose it again.
+- **Decided against / on hold** (owner): controller skins (built then **removed entirely**, treat as never
+  existing); online StreetPass and online ad hoc relay (he won't pay for a VPS); dynamic resolution (risk, later,
+  its own update); Wii U (not now, maybe later). Nintendo DS and Switch remain out.
+- **The owner sees a Vita3K iOS port by a Vita3K mod as competition** and wants Hinoki ahead of it: feature ideas
+  are welcome when he asks for them; build only what he green-lights.
+- **Commit attribution:** end every commit message with the lines your own session gives you (this session used
+  `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` and a `Claude-Session:` URL).
+
+### Releasing (only after the owner's OK)
+
+```sh
+gh workflow run ios.yml -R oledz-i/Hinoki --ref main -f release=2.0.2 -f notes="$(cat notes.md)"
+```
+
+- Write the notes in the 2.0.1 style: a one-line summary, then `## New`, `## JIT`, `## Stability` (or similar)
+  bullets, **no game names**. The workflow appends the Install section and "Build N, commit X" itself.
+- The run builds `Hinoki-<version>.ipa`, makes the GitHub release, and commits the AltStore source entry to `main`
+  (`.ci/altstore-source.py`). Then `git pull` before your next commit.
+- Check it with the REST API (`gh release view` uses GraphQL, which this environment refuses):
+  `gh api repos/oledz-i/Hinoki/releases/tags/v2.0.2 -q '.tag_name, .draft, (.assets[]|.name, .size)'`.
+- Never cancel a release run part-way. The in-app What's new shows highlights per **major.minor**
+  (`WhatsNew.swift`, key "2.0"), so a 2.0.x release shows 2.0's; a 2.1 needs a new entry (translated).
+
+## 2. Everything done since 027934f, in order
+
+Dates are Eastern time. "(CI)" = built and passed CI only; "(device)" = the owner confirmed it on his phone.
+
+### 2.1 Codex preview merged; hitches (4 Dec night)
+
+- The Codex preview work (`5772f72` … `027934f`: Vita renderer state restore, offline save support, rotating
+  checkpoints / Resume / Undo load, manual bookmarks, layout sharing, hitch reports, performance profiles, input
+  overlay, scene benchmarks, 3DS mod rollback, Vita state export, reversible fix packs) is on `main` (linear,
+  no merge commit).
+- **`7ee26455b` Fewer hitches:**
+  - `pipeline_cache.cpp`: an **urgent lane**. Pipelines the render thread is waiting for jump the compile backlog
+    (workers drain the urgent queue first). Before, a burst of new shaders disabled the bounded wait, so the first
+    things a new scene drew (text, a fade) appeared last. The wait also covers pipelines queued in an earlier draw
+    (1 ms each), with a 10 ms per-frame budget.
+  - Frame generation: new shader `shaders-builtin/vulkan/fg_diff.comp` counts changed texels between game frames.
+    After two still pairs no in-between frame is made or upscaled (menus, text boxes, pauses cost half the screen
+    GPU work). Continuous mode resumes as soon as anything moves.
+  - Case-insensitive lookups list a read-only folder (`app0`, `addcont0`, `vs0`) once; a missing file used to
+    rescan the whole game folder (~7 ms × ~400 optional files during loads).
+
+### 2.2 Controller skins: built, then removed (4 Dec night)
+
+`242b61d6c` added molded-shell skins (7 finishes), `dee1bd26d` fixed the 3DS portrait overlap, **`3422a8adf`
+removed them entirely** at the owner's request (shell drawing, finishes, picker, key caps, the renderer's screen
+aperture and its bridge call, strings, preview scenarios). Touch controls and the 3DS screen are back to the
+pre-skin layouts. **Don't bring skins back.**
+
+### 2.3 The 2.0 feature push (5 Dec morning)
+
+All (CI) unless noted.
+
+| Commit | What | Where |
+|---|---|---|
+| `6e702acdb` | 7 shape LiveArea themes (parallax, light ribbons, glass, neon grid, constellations, bokeh) with matching music; 4 music styles (FM bell, e-piano, marimba) | `AnimatedBackground`, `MenuMusic` |
+| `6e702acdb` | **JIT doctor** (Settings › JIT): device, iOS, TXM, JIT on, debugger, JIT apps found, built-in JIT pairing file, Local Network, LocalDevVPN; one next step; copyable report | `ui/JITDoctor.swift` |
+| `6e702acdb` | **Instant replay**: ReplayKit clip buffering, "Save clip" exports the last 30 s (off by default; no frames pass through Hinoki) | `ui/InstantReplay.swift` |
+| `2394ca5e5` | DualSense/DS4 touchpad → Vita rear touchpad (later default changed back to the front, rear is an option: `2d752ab5b`); 3DS stereoscopic 3D (side by side, anaglyph, Cardboard VR, depth slider; right eye drawn only when on); HUD battery drain per hour and time left | `TouchControls.swift`, 3DS Metal renderer, `PerformanceHUD.swift` |
+| `63de29267` | **Turbo buttons** (~12 Hz while held, touch and controllers); **Translate screen** (Vision OCR + Translation framework iOS 18; text only before); ReplayKit and Vision linked, Translation weak-linked | `ui/ScreenTranslator.swift` |
+| `a25d80428` | 3DS: frame generation with Apple's low-latency frame interpolation (iOS 26; off / under 40 FPS / every game; adaptive size, pauses itself); MetalFX spatial upscaling; camera and microphone (from Neroli, GPLv3+; audio session records only while a game listens) | `n3ds/azahar/hinoki/frame_generator.{h,mm}`, `camera_ios.{h,mm}`, `mic_ios.mm` |
+| `9b5af554e` | Vita game speed (½, 200%, 300%) (first version only changed vblank, see §2.6); 3DS slow motion; **sticky buttons**; turbo on 3DS (by position); per-game controller mapping; **Handoff**; Translate screen on 3DS; CI fails the run if the 3DS core fails to build | `TouchControls.swift`, `GameSettingsView.swift`, `.github/workflows/ios.yml` |
+| `2d752ab5b` | **Travel mode** (Settings › System: every game on the Battery profile, instant replay paused; Low Power Mode turns it on); **Spotlight** (every game searchable, launches from there); last controller disconnect mid-game opens the game menu and pauses | `LibraryModel`, `TouchControls.swift` |
+| `5aa1bc99b` | Pipeline cache save skipped under a memory floor (MoltenVK copies the whole cache to hand it over → `std::bad_alloc` with 564 MiB left on a 4 GB iPad). Floor tuned in `078996e51` to keep saving at the 550–700 MiB 4 GB devices play with. RAM helpers in LiveContainer's JIT mode: if the helper can't start because its program is unsigned, say so once with the fix (JIT-less mode / reinstall into LiveContainer) and log LiveContainer's error | `pipeline_cache.cpp`, RAM helpers |
+| `f32f148be` | 3DS Metal: Neroli's speed options on by default (fast shader math and lighting, HSR, vertex reuse, texture pool, untracked buffers, quicker depth readback, hold frames while a shader builds) + **display sync** (frames in step with the screen, steady 30, frame limiter deadline snapped to the refresh grid via an `apply.py` patch). Settings: Display sync, Fast shader math. 3DS FG model loaded ahead in the background (first boot froze ~2 s). Vita FG: a slot whose frame couldn't be made shows the game's frame, still scenes keep every slot → 60 (59 worst). **Live translation** (captions over the running game, iOS 18) | 3DS Metal renderer, `apply.py`, `frame_generation.cpp`, `ScreenTranslator.swift` |
+| `c422622c8` | 40 untranslated strings translated; Translate screen gives up after 3 s if a capture never arrives (it used to ignore every later tap); live translation waits for / hands over to Translate screen | |
+| `078996e51`, `0b991821c` | **Sunflower Fields** and **Forest Glade** themes with their own music (Golden Hour, Forest Walk); flower rows drawn as a few combined shapes | `AnimatedBackground`, `MenuMusic` |
+| `288ba8e9d`, `4abc8b44e` | UI preview: theme screenshots; a **promo mode** (made-up games, symbol icons) and hand-picked scenarios when run manually | `.github/workflows/ui-preview.yml`, preview app |
+| `811903847` | What's new for 2.0 (in-app, translated); 2.0.0 in the report form | `WhatsNew.swift`, `GitHubReport.swift` |
+
+**2.0.0 released 5 Dec 21:52 UTC** (`90eefe657` = the source entry; build 407, commit `8119038`).
+
+### 2.4 Hotfixes after 2.0.0 (5 Dec evening)
+
+- **`08d404082` 3DS crashes leave a trace.** SIGSEGV/SIGBUS had no handler until a Vita game set up its memory,
+  and Dynarmic passes unknown faults to the default action, so a 3DS game touching bad memory died silently. The
+  fatal-signal logger now owns them from launch (`mem.cpp` still takes over for Vita games; Dynarmic installs after
+  it and chains). Log and `crash-report.txt` get PC, image and address. 3DS sessions write the same session marker
+  as Vita (memory left and FPS every 5 s) so a 3DS game iOS kills is named on next launch; a status line every minute.
+- **`31470e6bc` + `f35c3652a` SDL keyboard crash.** A Vita game that restarts itself (state load, own restart) gets a
+  new SDL window. The old window's view controller outlived it and stayed subscribed to keyboard notifications →
+  `updateKeyboard` on a freed `SDL_Window` (read at 0x1 in `objc_retain`). First fix removed *every* observer and
+  dismissed what was presented → crash in Core Animation 9 s into a second boot. **Final:** only the controller's
+  keyboard notifications are removed when a game window goes.
+- **`5c4cfa6ff`** 3DS log: a line when a game stops. A log that ends without it = crash or iOS closed the app.
+- **`827c60fc9` + `089e25cad` 3DS audio hang (0x8BADF00D).** RemoteIO sometimes asks the render callback for 0
+  frames; Azahar's TimeStretcher divided by it → NaN ratio → SoundTouch looped forever on the audio thread; the next
+  `AudioOutputUnitStop` (pause, menu, quit) blocked the main thread until iOS killed the app. The sink answers an
+  empty request with silence; `apply.py` patch **2k2**: `Process()` returns at once for 0 frames and a non-finite
+  ratio restarts at 1 (anchored after patch 2g's tempo limit, or the 3DS core fails to patch).
+- **`cb0c29859`** Start screen clock and hint stay white over animated themes (Forest Glade's dark green was
+  unreadable on the dark start screen).
+- **`17bde6da7` Vita mods installed but changed nothing.** The installer only stripped `ux0/`, `rePatch/` and the
+  title ID at the very start of each path, so a zip with its own top folder (`Overhaul/rePatch/<ID>/…`) or other
+  capitalisation installed files the game never read (iOS is case-sensitive). Now each file goes to the game file
+  that ends its path (longest match, case-insensitive), spelled as the game spells it; unknown files are added as
+  before. The log lists destinations and, at launch, how many mod files replace game files. If none match, the
+  install message says it won't change anything (translated).
+- **`69d34f945` Game page installs.** Updates/DLC from the game page: the install queue showed its license prompt
+  and results as alerts on the library, *under* the game page sheet → a DLC waited forever, an update finished
+  silently. The game page now shows prompt, progress and result. Save data: a zip/folder without `sce_sys` is
+  **merged** into the current save (replacing dropped the files games find slots by); a single save file can be
+  picked as is. Cheats picker: a Vita3K patch `.txt` goes to patches. Mods: `.7z` pickable.
+- **`a7cd81766` Game speed that works + sectioned quick menu.** Game speed now drives the game's own time: vblank,
+  thread sleeps, the clock the game reads, and audio output (SDL stream frequency ratio) all follow one shared speed
+  (`vita3k/util/include/util/game_speed.h`). Quick menu (Vita and 3DS): sections **Game / Speed & performance /
+  Tools / Controls & screens**, PS Vita-style bubbles. Game speed (and Vita frame generation) open an in-menu chooser;
+  a pick applies at once and the menu stays open; toggles (overlay, rear touchpad, hide controls) switch in place.
+- **`eb686aa38` Mid-game Core Animation crash (drawable released twice).** Crash report: two CA threads (presented
+  and composited callbacks) messaging the same freed `CAMetalDrawable` while MoltenVK's queue thread was in
+  `-[CAMetalLayer nextDrawable]`. MoltenVK runs submits and presents on its own thread, but `vkAcquireNextImageKHR`
+  runs on the caller's and always returns an image, even one whose present is still queued; acquiring releases its
+  drawable at once, racing the queue thread. Frame generation's extra presents made it likely. **Fix:** every present
+  is followed by an empty submit with a fence, and before acquiring, the renderer waits for the fence of the present
+  one swapchain-length ago (the oldest an acquire can pick). Free in normal play. (`screen_renderer.cpp`.)
+  `903009b89` later made present markers wait for their submits before being destroyed.
+- **`7500f14e0` Save states: controls and saving after a load.** After loading, every save failed with "thread … is
+  busy (status 8)" (SceFiosIO, LeaderboardThread) and on-screen controls died.
+  - A restored thread re-makes its kernel call, but that path didn't record which call/level, so a restored thread
+    waiting there never counted as settled. It now records the call like any other.
+  - A new session clears input-drop flags with the pause reasons (loading from the menu ends the game while the menu
+    holds it paused).
+  - New touch controls start with no buttons counted as held (a press the old controls never saw end kept its button
+    held).
+
+### 2.5 6 Dec morning: memory, overlay, themes, Recomp store
+
+- **`718e293fb`:**
+  - **3DS system language** (Settings › 3DS › System language, and per game): JA, EN, FR, DE, IT, ES, ZH-Hans,
+    ZH-Hant, KO, NL, PT, RU. With region auto, a language the game's region lacks becomes that region's own.
+  - **RAM helpers under memory pressure:** within 640 MiB of iOS's limit, guest memory the boot left in the app's
+    own memory moves to the helpers, 64 MiB at a time, where the game hasn't used it (checked under the guest
+    allocator), starting up to 4 helpers whatever the setting. `903009b89`: memory can be lent from inside a part the
+    game hasn't allocated, not only from its start; the watchdog scans each part 64 MiB at a time.
+  - **Performance overlay redesign:** small glass pill, FPS first, the rest smaller and dimmer, icons not labels,
+    thermal only when warm, colour only for warnings. `9a552a448`: frame time, CPU and battery on by default; game
+    speed shown when ≠100%. `903009b89`: icons drawn once.
+  - **Quit with MetalFX could take 10 s** (after a state load): a MetalFX command waited on the shared timeline for a
+    value Vulkan would never signal. Teardown releases those waits first.
+- **`215fa556a`:** touch controls replace a stale SDL pad when a game window appears (SDL restarted: game restarted,
+  state loaded). Game fixes: Dead or Alive 5 Plus (US, JP) memory mapping off (stage/fighter spikes, same as P4G).
+- **`f2b0a7ac4` / `f07d417cc` / `439cfb5b9` / `5e43f1962` / `a54a45571`: Custom PS Vita themes** (`ui/VitaCustomThemes.swift`).
+  Themes from modded Vitas (zip/folder with `theme.xml`: Custom Themes Manager, Imago, ThemeBUILDER) install into
+  `ux0/theme/<id>` (where the home screen finds official themes). Import theme; **Get themes** = a native browser of
+  psvt.ovh's list pages (searchable, sortable grid, previews, one-tap install via `download.php` zip; the first web
+  view version's downloads never arrived). Remove this theme. In Settings › Appearance and the home screen's Themes.
+  Previews in a larger URL cache.
+- **`e7dbcc7d7` Play-time behaviour back to 1.7.1** where 2.0 had changed it (players reported slow loading and lag):
+  - GXM: the side fragment program state is only re-set on a restored save state; in play it stays as the game left it.
+  - RAM helpers back the same guest ranges as 1.7.1 (more is lent near jetsam instead).
+  - Texture cache: low memory headroom only drops textures no recent frame used; it no longer counted as "over the
+    ceiling", which dropped and re-uploaded textures every frame needed.
+- **Recomp store** (`ui/RecompStore.swift`, list `dist/recomp-store.json`, icons `dist/recomp-icons/`, importers
+  `tools/recomp-store/import_vista.py` and `import_neovitadb.py`). A bubble next to Content Manager and Trophies, and
+  in Settings. Editable without a build (the app downloads the JSON).
+  - Kinds: iPhone builds of recomp/decomp projects (installed via SideStore/AltStore/LiveContainer or downloaded);
+    **PS Vita ports** (Android `.so` loader ports, engine and decomp ports): Hinoki installs the `.vpk` from the
+    project's GitHub release and copies what it needs from the player's own `.apk`/files into `ux0:data/…`; ports
+    using the player's own PC game files (vitaQuake I–III, vitaRTCW, DevilutionX, vitaXash3D); ports with release
+    data zips (Xash3D's `data.zip`) put in place on install; a "files are there" marker (any case).
+  - Growth: 236 (Vista catalog: aks796/Vista, from es0tericsnake's Vita Ports list; ports taken down at the rights
+    holder's request are excluded) → 374 (+138 from robin994/NeoVitaDB-Catalog, data folder parsed from READMEs) →
+    **435** (+61 NeoVitaDB, data folder on the project page). Hinoki's own entries win for the same project.
+  - UX: search, Android / Decomps / Native filters, popular or A–Z, icons, **Installed** mark (by title ID),
+    Reinstall/update, "own copy" step skipped when no game files are needed, "Unzip an archive into it" (zipped data
+    folder or `.obb`), shader-compiler requirement flagged with a way to Plugins, unknown data folder → "where to look".
+  - **Every entry says which game files the player must supply; install stays off until they confirm they own them.
+    Hinoki provides no game files.** Keep it that way.
+  - GitHub limits: releases looked up once per 30 min (60/h unauthenticated), clear message when rate-limited; the
+    newest release *with the .vpk* is used (latest is often source-only or pre-release); a known `.vpk` URL in the
+    list is used when GitHub can't be asked.
+- `51b537c37` License prompt translated (game page and library). `903009b89` polish: game clock read lock-free until
+  speed first changes; quick-menu chooser refreshes the right tile.
+
+### 2.6 6 Dec afternoon: 3DS shortcuts and the JIT retry fix
+
+- **`2d8fa6206`:** 3DS gets the Vita controller shortcuts (hold Select + Start → menu; with Quick-state shortcuts on,
+  Select + L saves / Select + R loads the quick state; one setting for both systems). 3DS game page **Add to Home
+  Screen** (Shortcuts launch link), help text translated. **3DS clock boost** steps up under 59 FPS with time to spare
+  (was 57, so 57–58 stuck) and only tries a cooler clock when the phone is warm (each too-low try cost seconds under 60).
+- **`3a27f5087` "JIT keeps coming until it's ready":**
+  - Debugger watch 5×/s for as long as the app is open (was 2×/s and only until the first try); JIT is prepared the
+    moment any debugger attaches (StikDebug, LiveContainer Launch with JIT, SideStore, TrollStore, built-in JIT).
+  - A setup that fails while the debugger is still attached is retried up to 8 times with growing delay; a debugger
+    that attached mid-game is used once the library shows.
+  - Inside a setup, code caches the JIT app didn't prepare are asked for again (3 tries); a pool with ≥16 caches counts
+    as ready instead of failing.
+  - iOS 26: if the debugger left before JIT was ready, or attached with a script that doesn't answer Hinoki
+    (LiveContainer's own, an old StikDebug script), Hinoki re-attaches once per launch with its own script (built-in
+    JIT if a pairing file was imported, else StikDebug).
+
+### 2.7 iOS 15 support (6 Dec evening)
+
+- `84d97ac10`: deployment target **15.0** (`CMakeLists.txt`). Stand-ins for iOS 16 SwiftUI: `NavigationStack`,
+  `LabeledContent`, `ShareLink`, `navigationDestination(isPresented:)`, hidden list backgrounds/nav bars, multi-line
+  text fields fall back to iOS 15 forms; iOS 16+ uses the system's. **Siri/Shortcuts (App Intents) stay iOS 16+.**
+- `354762116` orientation requests and the preview app; also one lock round-trip less per kernel call.
+- `a8a2db6aa` system overlays, settings icon gradient; `751ab8edc` toolbars without iOS 16 conditionals;
+  `dc759df75` text-recognition language detection only on 16+; `3f640aa96` file picker toolbar.
+- `69a82c1f3` interface rotation without iOS 16's `effectiveGeometry`; **vcpkg curl, OpenSSL, zlib rebuilt for iOS 15**
+  (the triplet targeted 16, so they could call functions 15 lacks).
+- The iOS 15 share button needed a translated "Share" (`0dc425a9e`).
+- When adding SwiftUI, check the availability of every API against 15.0; use the existing stand-ins.
+
+### 2.8 Log cap and consistency (6 Dec, `0dc425a9e`)
+
+A player's `vita3k.log` reached **7 GB**. Now impossible:
+- `capped_file_sink` (in `logging.cpp`) replaces spdlog's plain file sink: at most **2000 lines/s** (a flood is counted
+  and summarised in one line); at **64 MiB** the file stops growing and only critical/crash lines get in, into a
+  **1 MiB reserve**.
+- `crash_report.cpp`: logs left by older versions are trimmed to 64 MiB at launch.
+- 3DS (`apply.py`): Azahar's `write_limit` lowered from 100 MiB to **32 MiB**.
+- Consistency: 3DS Select + Start opens the menu after **1.2 s** like Vita; 3DS quick save says "Quick save complete"
+  like Vita; translated "Share", "Share current 3DS layout", DLC row's None/Installed.
+
+### 2.9 The big 3DS/feature drop (6 Dec night, `c562c9a3c`; 3DS core API 6)
+
+- **3DS online play** (`n3ds/azahar/hinoki/hinoki_net.cpp`, `ui/N3DSOnline.swift`): Azahar's multiplayer rooms for
+  local wireless (local multiplayer, Download Play, trading). Host or join by address, player list, chat, in Settings
+  (`3ds-online` page) and the game menu. Same rooms as Azahar/Citra elsewhere. C API: `azh_net_host`,
+  `azh_net_join`, `azh_net_leave`, `azh_net_chat`, `azh_net_game`, `azh_net_status_json`; wrappers
+  `v3k_n3ds_net_*` in `n3ds.{h,cpp}`; the running game is reported at boot (`net_set_game`). Uses `Network::Init`,
+  `Room::Create`, `RoomMember::Join/Leave`.
+  - **Locking (fixed in `64c4691fc`):** `g_event_mutex` guards `g_events`, `g_next_event`, `g_last_error`. The
+    callbacks (join/leave/chat/error) and `add_event` take only the event mutex. Leave joins Azahar's network thread
+    while *not* holding a lock the callbacks need (it used to → deadlock). Status JSON takes the event mutex after
+    the net mutex. **Keep that order.**
+  - No relay server (owner won't pay for a VPS): a host must be reachable by address.
+- **3DS TV mode** (`ui/N3DSTV.swift`, `hinoki_azahar.cpp`): with a TV connected (AirPlay or cable) and TV mode on
+  (same setting as Vita, `v3k.tvMode`), the top screen goes full screen on the TV, the phone shows the bottom screen
+  and controls. Uses Azahar's `SeparateWindows` layout with `swap_screen` and the secondary `EmuWindow`
+  (`g_tv_window`, `g_tv_change`, `g_tv_active`, `azh_set_tv`, `EmuWindow_Hinoki(…, secondary)`, `SetSurface`,
+  `Refresh`; `Portrait()` returns false while the TV is active). Vulkan's secondary present window is made when a TV
+  connects and again when it changes; the Metal renderer handles the second layer via `second_layer_dirty`.
+  `leave(notify:)`: `stop()`/`enter()` don't post the "back on the phone" toast.
+- **3DS rewind** (off by default; Settings picker 10/20/30 s): `MaybeTakeRewindPoint` copies state between frames
+  (`SaveStateRaw`/`PackStateBuffer` patch) and compresses on another thread; at most **6 points / 192 MiB**;
+  "Rewind…" in the game menu lists them (`azh_rewind_points_json`, `azh_rewind`, `LoadStateBuffer`). Skipped when
+  memory is short, off in online rooms. `ClearRewind` on game change.
+- **DualSense extras** (`ui/DualSenseExtras.swift`, Settings › Controls, on by default): light bar in the system colour
+  (PlayStation blue for Vita, red for 3DS), a light trigger click at the start of travel. `applied` flag: `reset()`
+  only restores what it changed (`64c4691fc`).
+- **Settings sync** (`ui/CloudSettings.swift`, Settings › Cloud saves › "Sync settings too", opt-in): a fixed list of
+  the player's settings (theme, music, HUD, touch, dead zones, portrait, TV mode, sorting, favourites…; nothing
+  device-specific) as `Hinoki settings.json` in the cloud saves folder; newer side wins; applied when Hinoki opens or
+  comes to the front, **never while in a game** (`inGame` = a 3DS game open or the library window hidden;
+  `VitaSession.titleId` is never cleared, so it can't be used).
+- 72 new strings in all 7 languages; save-state toasts translated.
+
+### 2.10 JIT per StikJIT's integration guide (7 Dec, `8f49e3613`)
+
+Re-read `github.com/StikDebug/StikJIT` INTEGRATION.md. In `ui/JITEnabler.swift`:
+- **TXM detection from the device tree**: `DeviceTXM.memoryMapListsTXM` opens IOKit via `dlopen` and looks for a
+  `"TXM"` key under `IODeviceTree:/chosen/memory-map` (what StikJIT/StikDebug do). Chip + iOS version is only the
+  fallback guess. The log says whether TXM is present.
+- URL: `stikdebug://enable-jit?bundle-id=…&pid=…` (falls back to `stikjit://` for older StikDebug; `installedScheme`
+  picks the one that opens). **Always** bundle-id and pid.
+- iOS 26+: **with TXM → `&script-name=universal.js`** (before, no script was sent there, so StikDebug attached
+  without one and Hinoki waited forever for a script). Without TXM → Hinoki's own script-name/script-data as before.
+- `Info.plist.in`: `stikdebug` added to `LSApplicationQueriesSchemes`.
+- JIT doctor: inside LiveContainer, tells the player to turn on **"Use LiveContainer's Bundle ID"** (translated).
+- Hinoki bundles StikJIT at commit `a9ccad9` (handles the cryptex DDI).
+- **Deliberately not changed:** the JIT allocator for non-TXM iOS 26 (the oaknut patch says iOS 26 refuses protection
+  flipping; changing it without evidence would be a guess).
+
+### 2.11 GPU recovery for High accuracy, and game fixes (7 Dec)
+
+Another user's logs: **The Amazing Spider-Man** on an A13: with High accuracy (shader interlock) Metal's shader
+compiler crashed (`XPC_ERROR_CONNECTION_INTERRUPTED`) on the same two shader pairs in two sessions, then device lost
+or a freeze. **Rayman Legends**: washed-out levels, missing sprites ("missing textures").
+
+- `device_lost.h`: `pipeline_build_failures()` counter, incremented in `pipeline_cache.cpp`'s catch.
+- Bridge: `v3k_game_uses_high_accuracy`, and **`v3k_set_game_setting_over_fix`** (`64c4691fc`): for a change Hinoki
+  makes by itself; if the game has no custom config, its fix line is saved first (`v3k_apply_game_fix`) so only the
+  one setting differs. Plain `v3k_set_game_setting` on a fix-only game would write a custom config *without* the fix
+  (custom configs disable fixes: `app_init.cpp` ~line 359), dropping the rest of it.
+- `main_ios.cpp`, session config captured once per session in the frame hook from `emuenv->cfg.current_config`
+  (`g_session_high_accuracy`, `g_session_async_shaders`, `g_session_memory_mapping`, `g_session_config_seen`, reset
+  at session start), because the saved config misses fix-driven values. `g_session_froze` is set by the watchdog after
+  25 s without frames.
+- **The ladder after a session** (end of the session loop in `main_ios.cpp`):
+  1. High accuracy was on **and** ≥1 pipeline failed to build **and** the GPU gave up (persistent device lost) or the
+     game froze → High accuracy off for that game, message says so. **Also applies to games whose fix sets High
+     accuracy** (the fix won't come back over the setting written here).
+  2. Otherwise, persistent device lost: async shaders off → turn on; else memory mapping on and not required by the
+     fix → turn off; else High accuracy on and not required by the fix → turn off; else "Try a lower resolution, or
+     send the log".
+- `dist/game-fixes.txt` (`264e15c9d`): **PCSE00277, PCSB00360, PCSG00363, PCSH00118** (Rayman Legends regions)
+  `high-accuracy=on`, with a note. The list only applies to games with no custom config.
+- `28b1cbcbc`: CI clang-format 22 rejected a multi-line `fmt::format` continuation: build messages with plain
+  single-line `std::string +=` statements (ColumnLimit 0).
+
+### 2.12 Polish pass and 2.0.1 (7 Dec)
+
+`64c4691fc`, besides the items above:
+- 3DS: TV mode, instant replay, DualSense and Handoff were restarted on **every** `viewDidAppear` (each sheet over the
+  game closing tore down and rebuilt the TV picture). `N3DSGameView.swift` now runs them once per game
+  (`sessionHooksStarted`), never in the layout preview.
+- 2.0.1 released 7 Dec with the owner's OK (dispatch from `2f4ddd0c7`; workflow commit `10614a994`).
+
+## 3. New lessons (do not repeat)
+
+- **A custom game config silently disables that game's fix line.** Anything Hinoki writes on its own must go
+  through `v3k_set_game_setting_over_fix`, and any logic reading "what the game ran with" must read the running
+  config, not the saved one.
+- **Don't hold a lock while joining a thread whose callbacks take it** (3DS online deadlock).
+- **`viewDidAppear` runs after every sheet dismissal**: one-time session hooks need a guard.
+- **Removing every NotificationCenter observer of SDL's view controller crashes Core Animation**; remove only what
+  you added/need.
+- **MoltenVK acquire races its own present thread**: keep the present-fence wait in `screen_renderer.cpp`.
+- **RemoteIO can request 0 frames**: never divide by the frame count in the 3DS audio path.
+- **Mod zips wrap folders and change case**: match by path suffix, case-insensitive.
+- **Alerts presented on the library are invisible under the game page sheet**: present from the topmost controller.
+- **GraphQL `gh` commands are refused here**: use `gh api` REST routes.
+- **CI clang-format is 22, local is 18**: avoid multi-line continuations whose wrapping differs.
+- **`LOG_WARN` doesn't exist in Azahar** (use `LOG_WARNING`); `apply.py` `edit()` anchors must match exactly once
+  and in patch order (2k2 after 2g).
+- **I told the owner the recovery would turn High accuracy off for Rayman before it actually could** (the fix flag
+  excluded it). Verify the code path end to end before describing behaviour.
+
+## 4. Suggested next steps
+
+1. Wait for the owner's device results on 2.0.1: JIT on his iPhone 16 (TXM → `universal.js`), the 3DS features
+   (online room, TV mode, rewind), and whatever the other user reports for Spider-Man/Rayman.
+2. Watch iOS 15 reports; any crash there is probably an API without a stand-in or a vcpkg library.
+3. If Rayman still looks wrong with High accuracy, get a log: compare `Game settings:` (is high accuracy on?) and look
+   for failed pipelines. Don't stack guesses.
+4. Ask the owner what to do with `docs-2.0` (README/FAQ for 2.0 are still only there).
+5. More features only when he asks; his last stated priorities were 3DS polish, steadier performance, fewer hitches.
+
+---
+
+# Part B: reference from the 4 Dec handoff (still valid unless Part A says otherwise)
+
+Notes on staleness: the deployment target is now **15.0** (Part B says 16.0); "the next release is 2.0" is history;
+the owner is "the owner" (ignore any name in older text). Controller skins never existed.
+
+## 1. Owner and rules (fixed, do not break)
+
+- **Who:** the owner (GitHub `oledz-i`). Direct, gets frustrated by repeated failures on the same game
   (Madden NFL 13 especially). Short reports: what was wrong, what changed, what's still unknown,
   what log to send. Be honest about **CI-verified vs untested on a device**; never claim something
   works on the phone without a log that shows it.
@@ -265,27 +570,10 @@ FXAA, SMAA) still step down when warm, and every filter comes back only after 45
 - **Translations:** 7 languages in `vita3k/ios/localization/*.lproj/Localizable.strings` (de, es, fr,
   it, ja, pt-BR, zh-Hans; en is the key). Every new user-facing string gets all 7. Swift uses `L("...")`
   or `LocalizedStringKey`. Guide for human translators: `TRANSLATING.md`.
-- Deployment target iOS 16.0 (16 is experimental). MoltenVK 1.4.1 static.
+- Deployment target iOS 15.0 since 6 Dec (15 and 16 experimental). MoltenVK 1.4.1 static.
 
 ---
 
-## 4. Next steps (suggested order)
-
-1. **UDG save state crash:** get the log and crash report, fix it (see §0). Then save and load in two or
-   three more games (Madden NFL 13, Uncharted as the canary), load the same slot repeatedly, and load
-   after quitting and restarting the game.
-2. Ask for a device log with frame generation (adaptive and continuous) and MetalFX on: is it steady
-   now? Then a 3DS game on the Metal renderer (Settings › 3DS › Renderer): does it run, and how
-   compared with Vulkan? Wire Neroli's extras (its frame generation hooks, MetalFX, screen styles in
-   `renderer_metal.h`) only if the owner asks.
-3. Save state refusals that matter in his games (deferred contexts, videos), from his logs.
-4. More Vita improvements for 2.0 (his call): upstream picks (`git fetch upstream`; check what's
-   already in the tree first, many were), performance.
-5. 3DS items for 2.0 if he asks (lower priority).
-6. Release day only, with his OK: merge `docs-2.0`, write notes without game names, credit Vita3K
-   Enhanced (Unofficial) and Neroli, run the release workflow.
-
----
 
 # Background (older notes, still accurate unless a section above says otherwise)
 
