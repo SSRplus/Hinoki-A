@@ -1646,6 +1646,24 @@ bool RendererMetal::UseFrameGeneration(const Layout::FramebufferLayout& layout) 
         fg_prev = -1;
         return false;
     }
+    // Whether the game draws at 30 FPS is counted in emulated time (how many 60 Hz refreshes go
+    // by per new frame), not in real time: a game slowed down by anything must not look like a
+    // 30 FPS game, or frame generation would keep it slow.
+    const u32 swaps = fg_swaps - fg_last_swaps;
+    fg_last_swaps = fg_swaps;
+    fg_cadence = fg_cadence * 0.8f + static_cast<f32>(std::min(swaps, 4u)) * 0.2f;
+    const bool thirty_fps = fg_cadence >= 1.7f;
+    // Loading Apple's interpolation model takes seconds and stalls the game while it happens
+    // (a 2.4 s hitch at the start of Mario Kart 7). Not worth it while no frame could be made:
+    // a 60 FPS game on a display below 100 Hz has no refresh left for one. The setup waits until
+    // the game really runs at 30 FPS (or the display allows 60 FPS games).
+    if (!fg_ready && !thirty_fps &&
+        !(mode >= 2 && GetQualityOptions().frame_generation_display_paced &&
+          GetQualityOptions().display_hz >= 100)) {
+        fg_prev = -1;
+        return false;
+    }
+
     // The area of the screen the game is shown in. Interpolation costs the same for every pixel,
     // so the empty space around the screens is left out.
     Common::Rectangle<u32> screens{0, 0, layout.width, layout.height};
@@ -1804,13 +1822,6 @@ bool RendererMetal::UseFrameGeneration(const Layout::FramebufferLayout& layout) 
     }
     fg_last_frame = now;
 
-    // Whether the game draws at 30 FPS is counted in emulated time (how many 60 Hz refreshes go
-    // by per new frame), not in real time: a game slowed down by anything must not look like a
-    // 30 FPS game, or frame generation would keep it slow.
-    const u32 swaps = fg_swaps - fg_last_swaps;
-    fg_last_swaps = fg_swaps;
-    fg_cadence = fg_cadence * 0.8f + static_cast<f32>(std::min(swaps, 4u)) * 0.2f;
-    const bool thirty_fps = fg_cadence >= 1.7f;
     // Only games that draw at 30 FPS: making a frame takes over 10 ms on an A18 Pro, which does
     // not fit between the frames of a 60 FPS game. Not while fast forwarding either, where the
     // frames come as fast as those of a 60 FPS game or faster.

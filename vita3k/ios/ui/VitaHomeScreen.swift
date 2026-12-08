@@ -23,7 +23,10 @@ struct VitaSpace {
     var inset: CGFloat { (width - 960) / 2 }
 
     func x(_ vita: CGFloat) -> CGFloat { (vita + inset) * s }
-    func y(_ vita: CGFloat) -> CGFloat { vita * s }
+    /// Extra drop of everything placed with y(), in Vita pixels (a LiveArea sits below the information bar)
+    var dropY: CGFloat = 0
+    func y(_ vita: CGFloat) -> CGFloat { (vita + dropY) * s }
+    func dropped(_ vita: CGFloat) -> VitaSpace { var copy = self; copy.dropY = vita; return copy }
     func len(_ vita: CGFloat) -> CGFloat { vita * s }
 }
 
@@ -2070,6 +2073,10 @@ struct VitaLiveArea: View {
     }
 
     var body: some View {
+        // The LiveArea's artwork starts 44 Vita pixels down, under the information bar (48 with its
+        // buttons): on a phone it was drawn that much too high, its top buttons and corner bubble hidden
+        let screen = space
+        let space = screen.dropped(44)
         let style = LiveAreaTemplate.styles[template.style] ?? LiveAreaTemplate.styles["a1"]!
         let gate = CGRect(x: 960 - style.gate.x, y: 544 - style.gate.y, width: 280, height: 158)
         ZStack(alignment: .topLeading) {
@@ -2209,7 +2216,7 @@ struct VitaLiveArea: View {
                     .frame(width: space.len(46), height: space.len(46))
                     .background(Circle().fill(.black.opacity(0.45)))
             }
-            .position(x: space.x(30), y: space.y(510))
+            .position(x: screen.x(30), y: screen.y(510))
 
             if starting {
                 VitaStartZoom(app: app, from: gate, space: space)
