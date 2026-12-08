@@ -392,36 +392,16 @@ struct VitaHomeView: View {
 
     @ViewBuilder
     private func homePages(space: VitaSpace) -> some View {
-        if #available(iOS 17.0, *) {
-            pagedScroll(space: space)
-        } else {
-            // iOS 16: the same pages, turned with a vertical swipe (a paged TabView only goes sideways)
-            VitaVerticalPager(page: $page, count: pages.count, height: space.size.height) {
-                ForEach(Array(pages.enumerated()), id: \.offset) { _, items in
-                    VitaHomePage(items: items, space: space, tap: tap, menu: menu)
-                        .frame(width: space.size.width, height: space.size.height)
-                }
+        // The home pages turn up and down, one page at a time, as on the Vita. One pager for every iOS
+        // version: a ScrollView with paging drifted from the page height on tall phones, so a page sat
+        // a little above or below its place (the top row under the information bar, the bottom row
+        // cut off).
+        VitaVerticalPager(page: $page, count: pages.count, height: space.size.height) {
+            ForEach(Array(pages.enumerated()), id: \.offset) { _, items in
+                VitaHomePage(items: items, space: space, tap: tap, menu: menu)
+                    .frame(width: space.size.width, height: space.size.height)
             }
         }
-    }
-
-    @available(iOS 17.0, *)
-    private func pagedScroll(space: VitaSpace) -> some View {
-        // The home pages scroll up and down, one page at a time, as on the Vita
-        ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                ForEach(Array(pages.enumerated()), id: \.offset) { index, items in
-                    VitaHomePage(items: items, space: space, tap: tap, menu: menu)
-                        .frame(width: space.size.width, height: space.size.height)
-                        .id(index)
-                }
-            }
-            .scrollTargetLayout()
-        }
-        .scrollTargetBehavior(.paging)
-        .scrollIndicators(.hidden)
-        .scrollPosition(id: Binding<Int?>(get: { page }, set: { page = $0 ?? 0 }))
-        .animation(.easeOut(duration: 0.25), value: page)
     }
 
     private func tap(_ item: VitaHomeItem) {

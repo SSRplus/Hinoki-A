@@ -37,6 +37,8 @@
 #include <app/session_controller.h>
 #include <audio/state.h>
 #include <cpu/functions.h>
+#include <ctrl/functions.h>
+#include <ctrl/state.h>
 #include <display/state.h>
 #include <emuenv/app_launch_request.h>
 #include <emuenv/state.h>
@@ -631,6 +633,11 @@ int main(int argc, char *argv[]) {
             .on_frame = [emuenv, cheats_started = false, first_frame_at = uint64_t(0), portrait_open = false, stick_zone_frames = 0]() mutable {
                 if (!cheats_started) {
                     cheats_started = true;
+                    // The touch controller is attached when the window appears and the game picks it up
+                    // from SDL's "added" event; a session that began from a loaded state (or any other
+                    // restart) could miss it, which left the on-screen buttons dead. Looking again is cheap
+                    // and does nothing when the controller is already known.
+                    refresh_controllers(emuenv->ctrl, *emuenv);
                     ios::cheats::session_started(*emuenv);
                     ios::extras::session_started(*emuenv);
                 }
