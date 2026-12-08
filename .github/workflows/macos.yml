@@ -80,7 +80,7 @@ jobs:
 
       # Boots the VitaAutotests vpk on the Mac build (Vulkan through MoltenVK on the runner's GPU) and
       # runs its tests. Informative: a runner without a usable GPU can't pass, and the expectations
-      # are Linux's.
+      # are Linux's. One at a time: on macOS every run shares the one emulated Vita (no XDG dirs).
       - name: Download the autotests
         uses: actions/download-artifact@v8
         with:
@@ -97,7 +97,7 @@ jobs:
         run: |
           python3 -m pip install --break-system-packages --quiet pytest pytest-xdist
           export VITA3K="$PWD/$VITA3K"
-          python3 tools/autotests/run.py --jobs 3 --expectations tools/autotests/expectations.txt "$PWD/autotests" 2>&1 | tee boot-test.txt | tail -60
+          python3 tools/autotests/run.py --jobs 1 --expectations tools/autotests/expectations.txt "$PWD/autotests" 2>&1 | tee boot-test.txt | tail -60
 
       - name: Upload boot test logs
         if: always()
