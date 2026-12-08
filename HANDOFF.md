@@ -26,12 +26,12 @@ Read sections 0 to 2 before doing anything. Section 3 onward is reference.
   frame generation and screen filters) are still only there. **The owner said not to touch `docs-2.0`.** Ask before
   doing anything with it; the README/FAQ on `main` don't describe 2.0 features yet.
 - **Unconfirmed on a device** (CI-green only; nobody has reported back yet):
-  - the Rayman Legends game-fixes line (High accuracy on) and the Spider-Man GPU recovery rung (§2.12);
-  - the StikJIT-guide JIT changes (TXM detection, `universal.js`) and the "JIT keeps coming" retry logic (§2.10);
-  - 3DS online play, 3DS TV mode, 3DS rewind, DualSense extras, settings sync (§2.11);
+  - the Rayman Legends game-fixes line (High accuracy on) and the Spider-Man GPU recovery rung (§2.11);
+  - the StikJIT-guide JIT changes (TXM detection, `universal.js`) and the "JIT keeps coming" retry logic (§2.10, §2.6);
+  - 3DS online play, 3DS TV mode, 3DS rewind, DualSense extras, settings sync (§2.9);
   - iOS 15 support as a whole (nobody on iOS 15 has reported yet);
   - custom PS Vita themes, theme library, Recomp store installs;
-  - the present-fence fix for the mid-game Core Animation crash (§2.6) and the save-state input fixes (§2.7).
+  - the present-fence fix for the mid-game Core Animation crash and the save-state input fixes (both §2.4).
 - **The Spider-Man and Rayman logs/screenshots came from another user**, not the owner. Don't assume the owner's
   iPhone 16 shows those bugs.
 - **What to watch first:** reports from iOS 15 users, from devices with TXM (iOS 26 on A15+/M2+: StikDebug's
