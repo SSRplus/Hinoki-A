@@ -22,12 +22,21 @@ struct VitaSpace {
     /// Left edge of the centred 960-wide area, in Vita pixels
     var inset: CGFloat { (width - 960) / 2 }
 
-    func x(_ vita: CGFloat) -> CGFloat { (vita + inset) * s }
     /// Extra drop of everything placed with y(), in Vita pixels (a LiveArea sits below the information bar)
     var dropY: CGFloat = 0
-    func y(_ vita: CGFloat) -> CGFloat { (vita + dropY) * s }
-    func dropped(_ vita: CGFloat) -> VitaSpace { var copy = self; copy.dropY = vita; return copy }
-    func len(_ vita: CGFloat) -> CGFloat { vita * s }
+    /// Shrink around the middle of the Vita screen that goes with the drop, so the bottom still fits
+    var fit: CGFloat = 1
+    func x(_ vita: CGFloat) -> CGFloat { ((vita - 480) * fit + 480 + inset) * s }
+    func y(_ vita: CGFloat) -> CGFloat { (vita * fit + dropY) * s }
+    func len(_ vita: CGFloat) -> CGFloat { vita * fit * s }
+    /// The same screen moved down by `vita` pixels and shrunk to keep its bottom edge: a LiveArea's frames
+    /// reach 540 of 544, so a plain drop pushed the lowest ones (and the gate's bottom) off the screen
+    func dropped(_ vita: CGFloat) -> VitaSpace {
+        var copy = self
+        copy.dropY = vita
+        copy.fit = (544 - vita) / 544
+        return copy
+    }
 }
 
 // MARK: - Page curl ("peel")
