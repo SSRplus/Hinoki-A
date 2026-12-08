@@ -19,6 +19,7 @@
 #include <array>
 #include <deque>
 
+#include <renderer/overlap.h>
 #include <renderer/texture_cache.h>
 #include <renderer/types.h>
 #include <shader/uniform_block.h>
@@ -273,6 +274,8 @@ struct VKContext : public renderer::Context {
     // scratch memory to contain the constructed render info uniform before copying it
     // indices rebased on the draw's smallest index before being copied (draw, copy path)
     std::vector<uint8_t> rebased_indices;
+    // for draws that blend in their fragment program
+    OverlapCutter overlap_cutter;
 
     // RPCS3-style ring tracking: the heads of the rings at each submission, released once
     // its fence has signaled so that the rings never overwrite data the GPU has not read yet
