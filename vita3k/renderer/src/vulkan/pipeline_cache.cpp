@@ -336,7 +336,9 @@ constexpr size_t min_memory_for_cache_save = 400ull * 1024 * 1024;
 constexpr size_t max_pipeline_hashes = 1ull << 20;
 
 // Told when the warm-up starts (iOS: a short note over the game)
+#ifdef VITA3K_PLATFORM_IOS
 extern "C" __attribute__((weak)) void v3k_pipeline_warmup_started(unsigned count);
+#endif
 
 // The pipeline descriptions of a game (warm-up), next to its pipeline cache
 constexpr uint32_t warm_file_magic = 0x57524D31; // "WRM1"
@@ -1802,8 +1804,10 @@ void PipelineCache::start_warmup() {
     const int warm_thread_count = small_device ? 1 : 2;
     warm_running = warm_thread_count;
     LOG_INFO("Pipeline warm-up: building {} pipelines from earlier sessions in the background", warm_list.size());
+#ifdef VITA3K_PLATFORM_IOS
     if (v3k_pipeline_warmup_started)
         v3k_pipeline_warmup_started(static_cast<unsigned>(warm_list.size()));
+#endif
     for (int i = 0; i < warm_thread_count; i++)
         warm_threads.emplace_back([this]() { warm_thread_main(); });
 }

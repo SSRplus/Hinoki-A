@@ -55,17 +55,24 @@ void SDLCALL SDLAudioAdapter::thread_wakeup_callback(void *userdata, SDL_AudioSt
 // game's audio was open; and when it deactivates the session on close it doesn't tell the other apps
 // they can play again. Hinoki puts its own setup back after SDL (Playback, mixing, no ducking), and
 // after a close hands the session back telling the others. Weak: only the iOS app defines them.
+// (iOS only: the macOS linker refuses a weak reference that nothing defines)
+#ifdef VITA3K_PLATFORM_IOS
 extern "C" __attribute__((weak)) void v3k_audio_device_opened(void);
 extern "C" __attribute__((weak)) void v3k_audio_device_closed(void);
+#endif
 
 static void audio_device_opened() {
+#ifdef VITA3K_PLATFORM_IOS
     if (v3k_audio_device_opened)
         v3k_audio_device_opened();
+#endif
 }
 
 static void audio_device_closed() {
+#ifdef VITA3K_PLATFORM_IOS
     if (v3k_audio_device_closed)
         v3k_audio_device_closed();
+#endif
 }
 
 SDLAudioAdapter::SDLAudioAdapter(AudioState &audio_state)
