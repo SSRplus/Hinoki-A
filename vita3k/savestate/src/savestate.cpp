@@ -23,6 +23,7 @@
 #include <gxm/state.h>
 #include <io/state.h>
 #include <kernel/state.h>
+#include <mem/functions.h>
 #include <mem/snapshot.h>
 #include <mem/state.h>
 #include <modules/snapshot.h>
@@ -46,6 +47,8 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <deque>
+#include <future>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -156,6 +159,79 @@ bool write_chunk(File &file, uint32_t kind, const uint8_t *data, size_t size) {
     const uint64_t stored_size64 = stored_size;
     return file.write(&kind, 4) && file.write(&raw_size, 8) && file.write(&stored_size64, 8) && file.write(&compressed, 1)
         && (stored_size == 0 || file.write(stored, stored_size));
+}
+
+// A piece of memory compressed on its own (a worker thread does it while the next one is copied), in
+// the layout write_chunk writes
+struct Packed {
+    std::vector<uint8_t> data;
+    uint64_t raw_size = 0;
+    bool compressed = false;
+};
+
+Packed pack_memory_piece(std::vector<uint8_t> piece) {
+    Packed out;
+    out.raw_size = piece.size();
+#ifdef HINOKI_STATE_ZSTD
+    if (!piece.empty()) {
+        std::vector<uint8_t> packed(ZSTD_compressBound(piece.size()));
+        const size_t result = ZSTD_compress(packed.data(), packed.size(), piece.data(), piece.size(), -2);
+        if (!ZSTD_isError(result) && result < piece.size()) {
+            packed.resize(result);
+            out.data = std::move(packed);
+            out.compressed = true;
+            return out;
+        }
+    }
+#endif
+    out.data = std::move(piece);
+    return out;
+}
+
+bool write_packed(File &file, uint32_t kind, const Packed &packed) {
+    const uint64_t stored_size = packed.data.size();
+    const uint8_t compressed = packed.compressed ? 1 : 0;
+    return file.write(&kind, 4) && file.write(&packed.raw_size, 8) && file.write(&stored_size, 8) && file.write(&compressed, 1)
+        && (stored_size == 0 || file.write(packed.data.data(), stored_size));
+}
+
+// With surface sync off, the picture on screen exists only on the GPU. A loaded game shows its last
+// buffer again until it draws a new one (a menu that doesn't redraw, the first moments after a load),
+// and the screen would then read the empty memory under it: black. The picture is written into the
+// buffer it was shown from, so the memory holds it. (Surface sync on keeps the memory current already.)
+void write_back_shown_frame(EmuEnvState &emuenv) {
+    if (!emuenv.renderer || !emuenv.renderer->disable_surface_sync)
+        return;
+    DisplayFrameInfo info;
+    {
+        const std::lock_guard<std::mutex> lock(emuenv.display.display_info_mutex);
+        info = emuenv.display.next_rendered_frame;
+    }
+    if (!info.base || info.pitch == 0 || info.image_size.x <= 0 || info.image_size.y <= 0
+        || info.pixelformat != SCE_DISPLAY_PIXELFORMAT_A8B8G8R8 || info.pitch < static_cast<uint32_t>(info.image_size.x))
+        return;
+
+    uint32_t width = 0, height = 0;
+    const std::vector<uint32_t> shown = emuenv.renderer->dump_frame(emuenv.display, width, height);
+    if (width == 0 || height == 0 || shown.size() < static_cast<size_t>(width) * height)
+        return;
+
+    // The picture is as large as the game's resolution times the upscaling: back to the game's own size
+    const uint32_t native_w = static_cast<uint32_t>(info.image_size.x);
+    const uint32_t native_h = static_cast<uint32_t>(info.image_size.y);
+    const uint64_t bytes = uint64_t(info.pitch) * native_h * 4;
+    if (!is_valid_addr_range(emuenv.mem, info.base.address(), static_cast<Address>(info.base.address() + bytes)))
+        return;
+    std::vector<uint32_t> buffer(static_cast<size_t>(info.pitch) * native_h, 0);
+    for (uint32_t y = 0; y < native_h; y++) {
+        const uint32_t source_y = std::min<uint32_t>(height - 1, static_cast<uint32_t>(uint64_t(y) * height / native_h));
+        for (uint32_t x = 0; x < native_w; x++) {
+            const uint32_t source_x = std::min<uint32_t>(width - 1, static_cast<uint32_t>(uint64_t(x) * width / native_w));
+            buffer[static_cast<size_t>(y) * info.pitch + x] = shown[static_cast<size_t>(source_y) * width + source_x];
+        }
+    }
+    mem_snapshot::write_range(emuenv.mem, info.base.address(), static_cast<uint32_t>(bytes), reinterpret_cast<const uint8_t *>(buffer.data()));
+    LOG_INFO("Save state: the shown picture ({}x{}) was written back to memory", native_w, native_h);
 }
 
 // Reads the next chunk into out. false at a bad or cut file.
@@ -418,6 +494,7 @@ Result save(EmuEnvState &emuenv, const fs::path &path, const std::string &build)
 
     // Surfaces the GPU kept to itself are written back, so the memory holds them
     mem_snapshot::release_read_protections(mem);
+    write_back_shown_frame(emuenv);
 
     // What isn't the memory's contents: layout, kernel, GXM, modules
     const mem_snapshot::Layout layout = mem_snapshot::capture_layout(mem);
@@ -452,8 +529,25 @@ Result save(EmuEnvState &emuenv, const fs::path &path, const std::string &build)
         header.saved_at = static_cast<uint64_t>(std::time(nullptr));
         bool written = write_header(file, header) && write_chunk(file, CHUNK_META, meta.data.data(), meta.data.size());
 
+        // The game is held while this runs, so it is as short as it can be: the pieces are compressed
+        // on worker threads (a few at a time) while the next one is copied out, and written in order
         std::vector<uint8_t> piece;
         piece.reserve(MEMORY_PIECE);
+        std::deque<std::future<Packed>> compressing;
+        const auto write_finished = [&](size_t keep) {
+            while (compressing.size() > keep) {
+                const Packed packed = compressing.front().get();
+                compressing.pop_front();
+                if (written)
+                    written = write_packed(file, CHUNK_MEMORY, packed);
+            }
+        };
+        const auto hand_over = [&] {
+            compressing.push_back(std::async(std::launch::async, pack_memory_piece, std::move(piece)));
+            piece = std::vector<uint8_t>();
+            piece.reserve(MEMORY_PIECE);
+            write_finished(3);
+        };
         for (const auto &range : content_ranges(mem, layout)) {
             Address address = range.first_page * mem_snapshot::PAGE_SIZE;
             uint64_t left = uint64_t(range.page_count) * mem_snapshot::PAGE_SIZE;
@@ -464,14 +558,13 @@ Result save(EmuEnvState &emuenv, const fs::path &path, const std::string &build)
                 mem_snapshot::read_range(mem, address, take, piece.data() + at);
                 address += take;
                 left -= take;
-                if (piece.size() == MEMORY_PIECE) {
-                    written = write_chunk(file, CHUNK_MEMORY, piece.data(), piece.size());
-                    piece.clear();
-                }
+                if (piece.size() == MEMORY_PIECE)
+                    hand_over();
             }
         }
         if (written && !piece.empty())
-            written = write_chunk(file, CHUNK_MEMORY, piece.data(), piece.size());
+            hand_over();
+        write_finished(0);
         written = written && write_chunk(file, CHUNK_END, nullptr, 0);
         const int close_result = std::fclose(file.f);
         file.f = nullptr;

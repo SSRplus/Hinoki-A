@@ -82,15 +82,44 @@ void v3k_pad_detach(void) {
     }
 }
 
+// With the lock held: whether the touch controller is there to talk to. One that SDL has dropped
+// (SDL was shut down and started again under it) is attached again instead of ignoring every press,
+// which left the on-screen buttons dead for the rest of the session.
+static bool pad_usable_locked() {
+    if (pad && SDL_WasInit(SDL_INIT_JOYSTICK) && SDL_JoystickConnected(pad))
+        return true;
+    if (!pad || !SDL_WasInit(SDL_INIT_JOYSTICK))
+        return false;
+    SDL_Log("Vita3K: the touch controller was dropped, attaching it again");
+    pad = nullptr;
+    pad_id = 0;
+    SDL_VirtualJoystickDesc desc;
+    SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    desc.name = "Vita3K Touch Controls";
+    pad_id = SDL_AttachVirtualJoystick(&desc);
+    if (!pad_id)
+        return false;
+    pad = SDL_OpenJoystick(pad_id);
+    if (!pad) {
+        SDL_DetachVirtualJoystick(pad_id);
+        pad_id = 0;
+        return false;
+    }
+    return true;
+}
+
 void v3k_pad_set_button(int button, bool pressed) {
     std::lock_guard lock(pad_mutex);
-    if (pad)
+    if (pad_usable_locked())
         SDL_SetJoystickVirtualButton(pad, button, pressed);
 }
 
 void v3k_pad_set_axis(int axis, float value) {
     std::lock_guard lock(pad_mutex);
-    if (!pad)
+    if (!pad_usable_locked())
         return;
     const float clamped = std::clamp(value, -1.0f, 1.0f);
     SDL_SetJoystickVirtualAxis(pad, axis, static_cast<Sint16>(clamped * SDL_JOYSTICK_AXIS_MAX));

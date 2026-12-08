@@ -58,6 +58,7 @@
 #include <mach/mach.h>
 #include <os/proc.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 
 #include <algorithm>
 #include <atomic>
@@ -211,6 +212,25 @@ int main(int argc, char *argv[]) {
 
     ios::install_fatal_signal_logger();
     ios::crash::install_terminate_handler();
+
+    // iOS starts an app with room for only 256 open files. A game keeps its archives open (one title
+    // had over 200 at once), and a loaded save state opens all of them again while the new session has
+    // files of its own open: the last ones failed to open and the game found them closed. Ask for more.
+    {
+        rlimit limit{};
+        if (getrlimit(RLIMIT_NOFILE, &limit) == 0) {
+            const rlim_t wanted = std::min<rlim_t>(limit.rlim_max, 8192);
+            if (limit.rlim_cur < wanted) {
+                const rlim_t before = limit.rlim_cur;
+                limit.rlim_cur = wanted;
+                if (setrlimit(RLIMIT_NOFILE, &limit) == 0)
+                    LOG_INFO("Open file limit raised from {} to {}", static_cast<uint64_t>(before), static_cast<uint64_t>(wanted));
+                else
+                    LOG_WARN("Could not raise the open file limit from {}", static_cast<uint64_t>(before));
+            }
+        }
+    }
+
     ios::observe_app_state();
     ios::set_activity_callback(on_app_activity);
 

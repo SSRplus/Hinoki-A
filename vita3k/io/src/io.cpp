@@ -1245,7 +1245,7 @@ bool io_snapshot_load(IOState &io, state::Reader &in, bool has_dir_position) {
             else
                 stream = create_file(system_path, reopen_mode);
             if (!stream)
-                LOG_WARN("Save state: {} could not be opened again", vita);
+                LOG_WARN("Save state: {} could not be opened again (host errno {})", vita, errno);
         }
         auto file = std::make_shared<FileStats>(vita.c_str(), translated, system_path, open_mode, std::move(stream));
         if (closed || !file->get_file_pointer())
