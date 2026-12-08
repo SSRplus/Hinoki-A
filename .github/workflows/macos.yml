@@ -22,8 +22,32 @@ env:
   HOMEBREW_NO_INSTALL_CLEANUP: 1
 
 jobs:
+  # The VitaAutotests vpk (Vita homebrew built with the VitaSDK), so the Mac build can show that it
+  # boots and runs Vita code
+  autotests-vpk:
+    name: Build VitaAutotests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check out the autotests
+        uses: actions/checkout@v7
+        with:
+          repository: Vita3K/VitaAutotests
+          ref: 78b977da8fbc9aaf4d57710d044a8eee4a63dee6
+          path: autotests
+      - name: Build the autotests
+        run: bash ./.ci/build-autotests.sh autotests
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: autotests
+          path: |
+            autotests
+            !autotests/.git
+
   mac:
     name: Build Mac app (arm64)
+    needs: autotests-vpk
     runs-on: macos-15
     timeout-minutes: 150
     steps:
@@ -53,6 +77,38 @@ jobs:
 
       - name: Build
         run: bash ./.ci/build-desktop.sh --preset ci-macos-arm64 --config ${{ env.BUILD_CONFIG }}
+
+      # Boots the VitaAutotests vpk on the Mac build (Vulkan through MoltenVK on the runner's GPU) and
+      # runs its tests. Informative: a runner without a usable GPU can't pass, and the expectations
+      # are Linux's.
+      - name: Download the autotests
+        uses: actions/download-artifact@v8
+        with:
+          name: autotests
+          path: autotests
+
+      - name: Boot test (VitaAutotests)
+        id: boot
+        continue-on-error: true
+        env:
+          VITA3K: build/ci-macos-arm64/bin/Release/Vita3K.app/Contents/MacOS/Vita3K
+          VITA3K_ARGS: -B Vulkan
+          TIMEOUT: '60'
+        run: |
+          python3 -m pip install --break-system-packages --quiet pytest pytest-xdist
+          export VITA3K="$PWD/$VITA3K"
+          python3 tools/autotests/run.py --jobs 3 --expectations tools/autotests/expectations.txt "$PWD/autotests" 2>&1 | tee boot-test.txt | tail -60
+
+      - name: Upload boot test logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: boot-test-logs-${{ github.sha }}
+          path: |
+            boot-test.txt
+            autotests/build/logs
+            ~/Library/Application Support/Vita3K/Vita3K/vita3k.log
+          if-no-files-found: ignore
 
       - name: Package
         run: |
