@@ -69,9 +69,11 @@
 #include <renderer/functions.h>
 #include <renderer/shaders.h>
 #include <renderer/state.h>
+#include <renderer/vulkan/frame_generation.h>
 #include <touch/functions.h>
 #include <util/fs.h>
 #include <util/log.h>
+#include <util/presentation.h>
 #include <util/string_utils.h>
 
 #if USE_DISCORD
@@ -88,6 +90,7 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileInfo>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLineEdit>
@@ -97,6 +100,7 @@
 #include <QOpenGLContext>
 #include <QPainter>
 #include <QPushButton>
+#include <QScreen>
 #include <QShowEvent>
 #include <QSlider>
 #include <QStandardPaths>
@@ -108,7 +112,15 @@
 #include <QWidgetAction>
 #include <QtResource>
 
+#include <cmath>
 #include <optional>
+
+// MetalFX upscaling (Apple GPUs, through MoltenVK): one more screen filter on the Mac
+#ifdef __APPLE__
+#define HINOKI_METALFX_FILTER , QStringLiteral("MetalFX")
+#else
+#define HINOKI_METALFX_FILTER
+#endif
 
 #if defined(HAVE_X11) || defined(HAVE_WAYLAND)
 #include <qpa/qplatformnativeinterface.h>
@@ -1894,7 +1906,7 @@ void MainWindow::setup_status_bar() {
 
     auto get_filter_names = []() -> QStringList {
         return { QStringLiteral("Nearest"), QStringLiteral("Bilinear"),
-            QStringLiteral("Bicubic"), QStringLiteral("FXAA"), QStringLiteral("SMAA"), QStringLiteral("FSR") };
+            QStringLiteral("Bicubic"), QStringLiteral("FXAA"), QStringLiteral("SMAA"), QStringLiteral("FSR") HINOKI_METALFX_FILTER };
     };
 
     auto apply_screen_filter = [this](const std::string &filter) {
@@ -1926,6 +1938,20 @@ void MainWindow::setup_status_bar() {
         apply_screen_filter(chosen->text().toStdString());
     });
     sb->addWidget(m_screen_filter_button);
+
+    // Frame generation (Vulkan): an in-between frame for 30 FPS games, so they move at 60 (or the display's
+    // refresh rate). Takes effect at once, also while a game runs.
+    m_frame_gen_button = new QPushButton(this);
+    m_frame_gen_button->setObjectName(QStringLiteral("status_button"));
+    m_frame_gen_button->setToolTip(tr("Frame generation: makes 30 FPS games move at 60 (Vulkan only). Click to turn on or off."));
+    connect(m_frame_gen_button, &QPushButton::clicked, this, [this] {
+        Config desired;
+        copy_config_for_edit(desired, emuenv.cfg);
+        desired.frame_generation = !emuenv.cfg.frame_generation;
+        save_config(desired);
+        update_frame_gen_button();
+    });
+    sb->addWidget(m_frame_gen_button);
 
     m_audio_backend_button = new QPushButton(this);
     m_audio_backend_button->setObjectName(QStringLiteral("status_button"));
@@ -2035,6 +2061,7 @@ void MainWindow::setup_status_bar() {
     update_renderer_button();
     update_accuracy_button();
     update_screen_filter_button();
+    update_frame_gen_button();
     update_audio_backend_button();
     update_ngs_button();
     update_volume_button();
@@ -2068,7 +2095,7 @@ void MainWindow::update_accuracy_button() {
 void MainWindow::update_screen_filter_button() {
     auto &cc = emuenv.cfg.current_config;
     const QStringList valid{ QStringLiteral("Nearest"), QStringLiteral("Bilinear"),
-        QStringLiteral("Bicubic"), QStringLiteral("FXAA"), QStringLiteral("SMAA"), QStringLiteral("FSR") };
+        QStringLiteral("Bicubic"), QStringLiteral("FXAA"), QStringLiteral("SMAA"), QStringLiteral("FSR") HINOKI_METALFX_FILTER };
 
     const QString current = QString::fromStdString(cc.screen_filter);
     if (!valid.contains(current)) {
@@ -2080,6 +2107,18 @@ void MainWindow::update_screen_filter_button() {
 
     m_screen_filter_button->setText(QString::fromStdString(cc.screen_filter).toUpper());
     update_status_button_accent(m_screen_filter_button, QStringLiteral("neutral"));
+}
+
+void MainWindow::update_frame_gen_button() {
+    const bool on = emuenv.cfg.frame_generation;
+    renderer::vulkan::frame_generation_enabled().store(on, std::memory_order_relaxed);
+    // The made frames are spaced for the display's refresh rate (60, or 120 on a ProMotion display)
+    if (const QScreen *screen = this->screen() ? this->screen() : QGuiApplication::primaryScreen()) {
+        const unsigned hz = static_cast<unsigned>(std::lround(screen->refreshRate()));
+        presentation::refresh_hz().store(hz >= 100 ? 120u : 60u, std::memory_order_relaxed);
+    }
+    m_frame_gen_button->setText(on ? QStringLiteral("FRAME GEN") : QStringLiteral("NO FRAME GEN"));
+    update_status_button_accent(m_frame_gen_button, on ? QStringLiteral("high") : QStringLiteral("neutral"));
 }
 
 void MainWindow::update_audio_backend_button() {
@@ -2131,6 +2170,7 @@ void MainWindow::refresh_status_bar() {
     update_renderer_button();
     update_accuracy_button();
     update_screen_filter_button();
+    update_frame_gen_button();
     update_audio_backend_button();
     update_ngs_button();
     update_volume_button();

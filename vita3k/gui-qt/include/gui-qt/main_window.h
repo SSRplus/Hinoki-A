@@ -145,6 +145,7 @@ private:
     void update_renderer_button();
     void update_accuracy_button();
     void update_screen_filter_button();
+    void update_frame_gen_button();
     void update_audio_backend_button();
     void update_ngs_button();
     void update_volume_button();
@@ -226,6 +227,7 @@ private:
     QPushButton *m_renderer_button = nullptr;
     QPushButton *m_accuracy_button = nullptr;
     QPushButton *m_screen_filter_button = nullptr;
+    QPushButton *m_frame_gen_button = nullptr;
     QPushButton *m_audio_backend_button = nullptr;
     QPushButton *m_ngs_button = nullptr;
     QPushButton *m_volume_button = nullptr;

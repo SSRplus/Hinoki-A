@@ -65,6 +65,13 @@
 
 #include <algorithm>
 
+// MetalFX upscaling (Apple GPUs, through MoltenVK): one more screen filter on the Mac
+#ifdef __APPLE__
+#define HINOKI_METALFX_FILTER , QStringLiteral("MetalFX")
+#else
+#define HINOKI_METALFX_FILTER
+#endif
+
 namespace {
 
 int first_visible_category(const QListWidget *list, int preferred) {
@@ -1482,7 +1489,7 @@ void SettingsDialog::update_gpu_visibility() {
 
         m_ui->screen_filter_box->clear();
         m_ui->screen_filter_box->addItems({ QStringLiteral("Nearest"), QStringLiteral("Bilinear"),
-            QStringLiteral("Bicubic"), QStringLiteral("FXAA"), QStringLiteral("SMAA"), QStringLiteral("FSR") });
+            QStringLiteral("Bicubic"), QStringLiteral("FXAA"), QStringLiteral("SMAA"), QStringLiteral("FSR") HINOKI_METALFX_FILTER });
 
         const int idx = m_ui->screen_filter_box->findText(previous);
         m_ui->screen_filter_box->setCurrentIndex(idx >= 0 ? idx : 0);
