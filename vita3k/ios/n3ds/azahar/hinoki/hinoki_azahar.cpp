@@ -75,6 +75,15 @@ std::chrono::steady_clock::time_point (*snap_deadline)(std::chrono::steady_clock
 
 extern "C" int hinoki_thermal_state(void); // camera_ios.mm
 
+
+namespace Pica { // counted by the CPU vertex path (apply.py 2p)
+extern std::atomic<uint64_t> hinoki_cpu_draws;
+extern std::atomic<uint64_t> hinoki_cpu_vertices;
+extern std::atomic<uint64_t> hinoki_cpu_ns;
+extern std::atomic<uint64_t> hinoki_cpu_gs_draws;
+extern std::atomic<uint64_t> hinoki_cpu_parallel_draws;
+} // namespace Pica
+
 namespace {
 #ifdef ENABLE_METAL
 // The native Metal renderer's speed options, as Neroli ships them (its defaults): faster shader math
@@ -1204,6 +1213,24 @@ void EmulationThread(std::string path, azh_event_fn events, void* context) {
                          ms(window.ipc), window.hitches, window.worst_ms,
                          boost.percent != 100 ? boost.percent
                                               : static_cast<int>(Settings::values.cpu_clock_percentage.GetValue()));
+                // Draws whose vertices the CPU shaded (the GPU couldn't take them): how many, and
+                // their share of the frame
+                {
+                    const u64 draws = Pica::hinoki_cpu_draws.exchange(0);
+                    const u64 vertices = Pica::hinoki_cpu_vertices.exchange(0);
+                    const u64 ns = Pica::hinoki_cpu_ns.exchange(0);
+                    const u64 gs = Pica::hinoki_cpu_gs_draws.exchange(0);
+                    const u64 parallel = Pica::hinoki_cpu_parallel_draws.exchange(0);
+                    const double frames = std::max(1.0, window.fps);
+                    if (draws != 0) {
+                        LOG_INFO(Frontend,
+                                 "Perf: vertices shaded on the CPU: {:.1f} draws and {:.0f} vertices "
+                                 "per frame ({:.0f}% with a geometry shader, {:.0f}% on several "
+                                 "cores), {:.2f} ms per frame",
+                                 draws / frames, vertices / frames, 100.0 * gs / draws,
+                                 100.0 * parallel / draws, ns / 1e6 / frames);
+                    }
+                }
                 window = PerfWindow{};
                 Common::Log::Flush(); // the Perf lines reach the file even if the app is killed
             }

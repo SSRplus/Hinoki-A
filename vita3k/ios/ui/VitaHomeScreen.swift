@@ -29,12 +29,17 @@ struct VitaSpace {
     func x(_ vita: CGFloat) -> CGFloat { ((vita - 480) * fit + 480 + inset) * s }
     func y(_ vita: CGFloat) -> CGFloat { (vita * fit + dropY) * s }
     func len(_ vita: CGFloat) -> CGFloat { vita * fit * s }
-    /// The same screen moved down by `vita` pixels and shrunk to keep its bottom edge: a LiveArea's frames
-    /// reach 540 of 544, so a plain drop pushed the lowest ones (and the gate's bottom) off the screen
+    /// Height of the view in Vita pixels (544 on a phone, more on an iPad, where the width sets the scale)
+    var height: CGFloat { size.height / s }
+    /// The same screen placed in the part of the view below the top `vita` pixels: shrunk if it doesn't
+    /// fit there (a phone: a LiveArea's frames reach 540 of 544, so a plain drop pushed the lowest ones
+    /// off the screen) and centred in it when there is room to spare (an iPad, where the 960 x 544
+    /// screen sat at the top of a taller view with the empty space all below it)
     func dropped(_ vita: CGFloat) -> VitaSpace {
         var copy = self
-        copy.dropY = vita
-        copy.fit = (544 - vita) / 544
+        let room = max(height - vita, 1)
+        copy.fit = min(1, room / 544)
+        copy.dropY = vita + (room - 544 * copy.fit) / 2
         return copy
     }
 }
@@ -408,9 +413,11 @@ struct VitaHomeView: View {
         // version: a ScrollView with paging drifted from the page height on tall phones, so a page sat
         // a little above or below its place (the top row under the information bar, the bottom row
         // cut off).
+        // Centred on a taller screen (an iPad): the page sat at the top with the empty space below
+        let pageSpace = space.dropped(0)
         VitaVerticalPager(page: $page, count: pages.count, height: space.size.height) {
             ForEach(Array(pages.enumerated()), id: \.offset) { _, items in
-                VitaHomePage(items: items, space: space, tap: tap, menu: menu)
+                VitaHomePage(items: items, space: pageSpace, tap: tap, menu: menu)
                     .frame(width: space.size.width, height: space.size.height)
             }
         }
@@ -2225,7 +2232,7 @@ struct VitaLiveArea: View {
                     .frame(width: space.len(46), height: space.len(46))
                     .background(Circle().fill(.black.opacity(0.45)))
             }
-            .position(x: screen.x(30), y: screen.y(510))
+            .position(x: screen.x(30), y: screen.y(screen.height - 34))
 
             if starting {
                 VitaStartZoom(app: app, from: gate, space: space)

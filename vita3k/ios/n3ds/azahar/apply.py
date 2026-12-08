@@ -1067,3 +1067,206 @@ edit(RP, """        if (result == vk::Result::eErrorOutOfPoolMemory ||
         AppendDescriptorPool();
         alloc_info.descriptorPool = *pools.back();
         appended = true;""")
+
+# ---- 2p. vertices shaded on the CPU, on several cores, and measured ----
+# Draws the GPU can't take (geometry shaders, immediate-mode vertices, a primitive assembler with
+# vertices left over) run the PICA vertex shader on the CPU, one vertex after another on the
+# emulation thread. Pilotwings Resort spent about 16 ms of every frame in the 3DS GPU's commands with
+# nothing else to show for it (speed 58%). The vertex shader is the same function for every vertex
+# of a draw, so the distinct vertices of a big draw are shaded on worker threads first, then handed
+# to the primitive assembler / geometry shader in the draw's order, exactly as before (the results
+# are the same: the old 64-entry cache only saved re-running it). Small draws keep the old loop.
+# The time and the draws on this path are counted for the Perf line (Pica::hinoki_cpu_draws...).
+PC = "src/video_core/pica/pica_core.cpp"
+edit(PC, '#include "video_core/shader/shader.h"\n', r'''#include "video_core/shader/shader.h"
+// HINOKI: parallel CPU vertex shading
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <functional>
+#include <mutex>
+#include <thread>
+#include <vector>
+#if defined(__APPLE__)
+#include <pthread.h>
+#include <sys/qos.h>
+#endif
+''')
+edit(PC, "\nnamespace Pica {\n", r'''
+namespace Pica {
+
+// HINOKI: what the CPU vertex path cost, read (and reset) by Hinoki's Perf line
+std::atomic<uint64_t> hinoki_cpu_draws{0};
+std::atomic<uint64_t> hinoki_cpu_vertices{0};
+std::atomic<uint64_t> hinoki_cpu_ns{0};
+std::atomic<uint64_t> hinoki_cpu_gs_draws{0};
+std::atomic<uint64_t> hinoki_cpu_parallel_draws{0};
+
+namespace {
+// HINOKI: a few long-lived workers for CPU vertex shading. Run() hands out the items in chunks to
+// the workers and the calling thread, and returns once every item is done.
+class HinokiVertexPool {
+public:
+    static HinokiVertexPool& Get() {
+        static HinokiVertexPool* pool = new HinokiVertexPool; // never destroyed: workers sleep at exit
+        return *pool;
+    }
+    std::size_t Workers() const {
+        return workers;
+    }
+    void Run(u32 count, const std::function<void(u32, u32)>& fn) {
+        {
+            std::scoped_lock lock{mutex};
+            job = &fn;
+            total = count;
+            next.store(0, std::memory_order_relaxed);
+            pending = workers;
+            generation++;
+        }
+        wake.notify_all();
+        Work();
+        std::unique_lock lock{mutex};
+        done.wait(lock, [this] { return pending == 0; });
+        job = nullptr;
+    }
+
+private:
+    static constexpr u32 CHUNK = 64;
+    HinokiVertexPool() {
+        const unsigned cores = std::max(2u, std::thread::hardware_concurrency());
+        workers = std::min<std::size_t>(3, cores - 1);
+        for (std::size_t i = 0; i < workers; i++) {
+            std::thread([this] { Loop(); }).detach();
+        }
+    }
+    void Work() {
+        for (;;) {
+            const u32 begin = next.fetch_add(CHUNK, std::memory_order_relaxed);
+            if (begin >= total) {
+                return;
+            }
+            (*job)(begin, std::min(begin + CHUNK, total));
+        }
+    }
+    void Loop() {
+#if defined(__APPLE__)
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        pthread_setname_np("Hinoki PICA vertices");
+#endif
+        u64 seen = 0;
+        std::unique_lock lock{mutex};
+        for (;;) {
+            wake.wait(lock, [&] { return generation != seen; });
+            seen = generation;
+            lock.unlock();
+            Work();
+            lock.lock();
+            if (--pending == 0) {
+                done.notify_one();
+            }
+        }
+    }
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::condition_variable done;
+    const std::function<void(u32, u32)>* job = nullptr;
+    u32 total = 0;
+    std::atomic<u32> next{0};
+    std::size_t pending = 0;
+    std::size_t workers = 0;
+    u64 generation = 0;
+};
+
+struct HinokiVertexScratch {
+    std::vector<u32> stamp = std::vector<u32>(65536, 0);
+    std::vector<u32> slot = std::vector<u32>(65536, 0);
+    u32 stamp_now = 0;
+    std::vector<u32> vertex_ids;
+    std::vector<u32> first_index;
+    std::vector<AttributeBuffer> outputs;
+};
+} // namespace
+''')
+edit(PC, """    // We cannot accelerate the draw, so load and execute the vertex shader for each vertex.
+    LoadVertices(is_indexed);
+
+    // Draw emitted triangles.
+    rasterizer->DrawTriangles();
+""", """    // We cannot accelerate the draw, so load and execute the vertex shader for each vertex.
+    const auto hinoki_start = std::chrono::steady_clock::now(); // HINOKI: measured
+    LoadVertices(is_indexed);
+
+    // Draw emitted triangles.
+    rasterizer->DrawTriangles();
+    hinoki_cpu_ns.fetch_add(static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                 std::chrono::steady_clock::now() - hinoki_start)
+                                                 .count()),
+                            std::memory_order_relaxed);
+    hinoki_cpu_draws.fetch_add(1, std::memory_order_relaxed);
+    hinoki_cpu_vertices.fetch_add(regs.internal.pipeline.num_vertices, std::memory_order_relaxed);
+    if (regs.internal.pipeline.use_gs == PipelineRegs::UseGS::Yes) {
+        hinoki_cpu_gs_draws.fetch_add(1, std::memory_order_relaxed);
+    }
+""")
+edit(PC, """    geometry_pipeline.Reconfigure();
+    geometry_pipeline.Setup(shader_engine.get());
+    ASSERT(!geometry_pipeline.NeedIndexInput() || is_indexed);
+""", """    geometry_pipeline.Reconfigure();
+    geometry_pipeline.Setup(shader_engine.get());
+    ASSERT(!geometry_pipeline.NeedIndexInput() || is_indexed);
+
+    // HINOKI: a big draw's distinct vertices are shaded on several cores first, then handed on in
+    // the draw's order (same results as the loop below, which keeps the small draws)
+    if (!debug_context && pipeline.num_vertices >= 192 && !geometry_pipeline.NeedIndexInput() &&
+        HinokiVertexPool::Get().Workers() > 0) {
+        static HinokiVertexScratch scratch;
+        const u32 count = pipeline.num_vertices;
+        scratch.vertex_ids.clear();
+        scratch.first_index.clear();
+        if (++scratch.stamp_now == 0) {
+            std::fill(scratch.stamp.begin(), scratch.stamp.end(), 0u);
+            scratch.stamp_now = 1;
+        }
+        for (u32 index = 0; index < count; ++index) {
+            const u32 vertex = is_indexed
+                                   ? (index_u16 ? index_address_16[index] : index_address_8[index])
+                                   : (index + pipeline.vertex_offset);
+            if (is_indexed) {
+                if (scratch.stamp[vertex] == scratch.stamp_now) {
+                    continue;
+                }
+                scratch.stamp[vertex] = scratch.stamp_now;
+                scratch.slot[vertex] = static_cast<u32>(scratch.vertex_ids.size());
+            }
+            scratch.vertex_ids.push_back(vertex);
+            scratch.first_index.push_back(index);
+        }
+        const u32 unique = static_cast<u32>(scratch.vertex_ids.size());
+        if (scratch.outputs.size() < unique) {
+            scratch.outputs.resize(unique);
+        }
+        const std::function<void(u32, u32)> shade = [&](u32 begin, u32 end) {
+            ShaderUnit unit;
+            AttributeBuffer input;
+            for (u32 k = begin; k < end; ++k) {
+                loader.LoadVertex(base_address, scratch.first_index[k], scratch.vertex_ids[k], input,
+                                  input_default_attributes);
+                unit.LoadInput(regs.internal.vs, input);
+                shader_engine->Run(vs_setup, unit);
+                unit.WriteOutput(regs.internal.vs, scratch.outputs[k]);
+            }
+        };
+        HinokiVertexPool::Get().Run(unique, shade);
+        hinoki_cpu_parallel_draws.fetch_add(1, std::memory_order_relaxed);
+        for (u32 index = 0; index < count; ++index) {
+            u32 k = index;
+            if (is_indexed) {
+                const u32 vertex = index_u16 ? index_address_16[index] : index_address_8[index];
+                k = scratch.slot[vertex];
+            }
+            geometry_pipeline.SubmitVertex(scratch.outputs[k]);
+        }
+        return;
+    }
+""")
