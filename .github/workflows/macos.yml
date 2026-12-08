@@ -97,7 +97,19 @@ jobs:
         run: |
           python3 -m pip install --break-system-packages --quiet pytest pytest-xdist
           export VITA3K="$PWD/$VITA3K"
-          python3 tools/autotests/run.py --jobs 1 --expectations tools/autotests/expectations.txt "$PWD/autotests" 2>&1 | tee boot-test.txt | tail -60
+          # The expectations without the tests this suite doesn't have
+          names=$(ls autotests/tests 2>/dev/null; find autotests -name '*.expected' -exec basename {} .expected \;)
+          : > expectations-mac.txt
+          while read -r line; do
+            name="${line%% *}"
+            case "$line" in ''|'#'*) continue ;; esac
+            grep -qx "$name" <<<"$names" && echo "$line" >> expectations-mac.txt
+          done < tools/autotests/expectations.txt
+          set +e
+          python3 tools/autotests/run.py --jobs 1 --expectations expectations-mac.txt "$PWD/autotests" > boot-test.txt 2>&1
+          code=$?
+          tail -80 boot-test.txt
+          exit $code
 
       - name: Upload boot test logs
         if: always()
