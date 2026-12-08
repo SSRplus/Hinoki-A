@@ -19,6 +19,7 @@
 #include <array>
 #include <deque>
 
+#include <renderer/overlap.h>
 #include <renderer/texture_cache.h>
 #include <renderer/types.h>
 #include <shader/uniform_block.h>
@@ -273,6 +274,8 @@ struct VKContext : public renderer::Context {
     // scratch memory to contain the constructed render info uniform before copying it
     // indices rebased on the draw's smallest index before being copied (draw, copy path)
     std::vector<uint8_t> rebased_indices;
+    // for draws that blend in their fragment program
+    OverlapCutter overlap_cutter;
 
     // RPCS3-style ring tracking: the heads of the rings at each submission, released once
     // its fence has signaled so that the rings never overwrite data the GPU has not read yet
@@ -338,6 +341,14 @@ struct VKContext : public renderer::Context {
     VKRenderTarget *render_target = nullptr;
     vk::Viewport viewport;
     vk::Rect2D scissor;
+
+    // Scale applied to the preserved guest viewport and region clip per scene.
+    float surface_downscale = 1.0f;
+    bool viewport_is_flat = true;
+    float viewport_x_offset = 0.0f;
+    float viewport_y_offset = 0.0f;
+    float viewport_x_scale = 0.0f;
+    float viewport_y_scale = 0.0f;
     SceGxmPrimitiveType last_primitive;
 
     vk::RenderPass current_render_pass;
@@ -349,6 +360,8 @@ struct VKContext : public renderer::Context {
     vk::Framebuffer current_shader_interlock_framebuffer = nullptr;
     // we need the format or image for some cases
     vkutil::Image *current_color_base_image;
+    uint32_t current_fb_width = 0;
+    uint32_t current_fb_height = 0;
     vk::Format current_color_format;
     vk::ImageView current_color_view;
     vk::ImageView current_ds_view;

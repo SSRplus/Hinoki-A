@@ -2113,6 +2113,15 @@ EXPORT(int, sceGxmCreateDeferredContext, SceGxmDeferredContextParams *params, Pt
     ctx->state.vdm_memory_callback = params->vdmCallback;
     ctx->state.memory_callback_userdata = params->userData;
 
+    // The context can come with its first buffers, the callbacks then only give the next ones.
+    const auto set_buffer = [](Ptr<void> &buffer, uint32_t &buffer_size, const Ptr<void> mem, const uint32_t size) {
+        buffer = size ? mem : Ptr<void>();
+        buffer_size = mem ? size : 0;
+    };
+    set_buffer(ctx->state.vdm_buffer, ctx->state.vdm_buffer_size, params->vdmBufferMem, params->vdmBufferMemSize);
+    set_buffer(ctx->state.vertex_ring_buffer, ctx->state.vertex_ring_buffer_size, params->vertexBufferMem, params->vertexBufferMemSize);
+    set_buffer(ctx->state.fragment_ring_buffer, ctx->state.fragment_ring_buffer_size, params->fragmentBufferMem, params->fragmentBufferMemSize);
+
     ctx->state.type = SCE_GXM_CONTEXT_TYPE_DEFERRED;
 
     // Create a generic context. This is only used for storing command list
@@ -2845,6 +2854,11 @@ EXPORT(int, sceGxmGetContextType, const SceGxmContext *context, SceGxmContextTyp
     return 0;
 }
 
+// Games put the next buffer of a deferred context where the last one stopped being used
+static Ptr<void> first_unused(const Ptr<void> buffer, const size_t used) {
+    return buffer ? Ptr<void>(buffer.address() + static_cast<Address>(used)) : Ptr<void>();
+}
+
 EXPORT(int, sceGxmGetDeferredContextFragmentBuffer, const SceGxmContext *deferredContext, Ptr<void> *mem) {
     TRACY_FUNC(sceGxmGetDeferredContextFragmentBuffer, deferredContext, mem);
     if (!deferredContext || !mem) {
@@ -2859,7 +2873,7 @@ EXPORT(int, sceGxmGetDeferredContextFragmentBuffer, const SceGxmContext *deferre
         return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
     }
 
-    *mem = deferredContext->state.fragment_ring_buffer;
+    *mem = first_unused(deferredContext->state.fragment_ring_buffer, deferredContext->state.fragment_ring_buffer_used);
     return 0;
 }
 
@@ -2877,7 +2891,11 @@ EXPORT(int, sceGxmGetDeferredContextVdmBuffer, const SceGxmContext *deferredCont
         return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
     }
 
-    *mem = deferredContext->state.vdm_buffer;
+    // a size of 0 means the buffer is the one in use
+    if (deferredContext->state.vdm_buffer && deferredContext->state.vdm_buffer_size > 0)
+        *mem = deferredContext->state.vdm_buffer;
+    else
+        *mem = deferredContext->alloc_space.cast<void>();
     return 0;
 }
 
@@ -2895,7 +2913,7 @@ EXPORT(int, sceGxmGetDeferredContextVertexBuffer, const SceGxmContext *deferredC
         return RET_ERROR(SCE_GXM_ERROR_WITHIN_COMMAND_LIST);
     }
 
-    *mem = deferredContext->state.vertex_ring_buffer;
+    *mem = first_unused(deferredContext->state.vertex_ring_buffer, deferredContext->state.vertex_ring_buffer_used);
     return 0;
 }
 
@@ -3029,32 +3047,52 @@ EXPORT(int, sceGxmMapMemory, Ptr<void> base, uint32_t size, uint32_t attribs) {
         LOG_WARN_ONCE("Mapping unaligned GPU memory");
 
     // Make sure the base address and size are 4KiB-aligned
-    Address aligned_base = align_down(base.address(), KiB(4));
-    size = align(base.address() + size, KiB(4)) - aligned_base;
+    const Address aligned_base = align_down(base.address(), KiB(4));
+    const Address aligned_end = align(base.address() + size, KiB(4));
 
-    // Check if it has already been mapped
-    // Some games intentionally overlapping mapped region. Nothing we can do. Allow it, bear your own consequences.
     GxmState &gxm = emuenv.gxm;
-    auto ite = gxm.memory_mapped_regions.lower_bound(aligned_base);
-    if ((ite == gxm.memory_mapped_regions.end()) || (ite->first != aligned_base)) {
-        if ((ite != gxm.memory_mapped_regions.end()) && ((aligned_base + size) > ite->first)) {
-            LOG_ERROR("Overlapping mapped memory detected");
 
-            if (emuenv.renderer->features.enable_memory_mapping) {
-                // overlapping memory mapping is not supported
-                return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-            }
-        }
-        gxm.memory_mapped_regions.emplace(aligned_base, MemoryMapInfo{ aligned_base, size, attribs });
-
-        // little big planet maps regions of size 0
-        if (emuenv.renderer->features.enable_memory_mapping && size > 0)
-            renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryMap, true, aligned_base, size);
+    // little big planet maps regions of size 0
+    if (aligned_end == aligned_base) {
+        if (!gxm.memory_mapped_regions.try_emplace(aligned_base, MemoryMapInfo{ aligned_base, 0, attribs, base.address() }).second)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
         return 0;
     }
 
-    return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+    // A request can run into a range that is already mapped, and rounding an unaligned base down
+    // can put two allocations in one page. Map the parts that are not covered rather than refusing
+    // the call: a part that is dropped has no GPU buffer, and draws reading from it bind nothing.
+    std::vector<std::pair<Address, uint32_t>> parts;
+    Address cursor = aligned_base;
+    auto ite = gxm.memory_mapped_regions.lower_bound(aligned_base);
+    if (ite != gxm.memory_mapped_regions.begin()) {
+        const auto &before = *std::prev(ite);
+        cursor = std::max(cursor, before.first + before.second.size);
+    }
+    for (; (ite != gxm.memory_mapped_regions.end()) && (ite->first < aligned_end); ++ite) {
+        if (ite->first > cursor)
+            parts.emplace_back(cursor, ite->first - cursor);
+        cursor = std::max(cursor, ite->first + ite->second.size);
+    }
+    if (cursor < aligned_end)
+        parts.emplace_back(cursor, aligned_end - cursor);
+
+    if (parts.empty())
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
+
+    if ((parts.size() > 1) || (parts.front().first != aligned_base) || (parts.front().second != aligned_end - aligned_base))
+        LOG_WARN_ONCE("Overlapping mapped memory detected");
+
+    for (const auto [part_base, part_size] : parts) {
+        // a zero sized region can sit on the start of a part and holds no mapping of its own
+        gxm.memory_mapped_regions.insert_or_assign(part_base, MemoryMapInfo{ part_base, part_size, attribs, base.address() });
+
+        if (emuenv.renderer->features.enable_memory_mapping)
+            renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryMap, true, part_base, part_size);
+    }
+
+    return 0;
 }
 
 EXPORT(int, sceGxmMapVertexUsseMemory, Ptr<void> base, uint32_t size, uint32_t *offset) {
@@ -4007,6 +4045,8 @@ EXPORT(int, sceGxmSetDeferredContextVdmBuffer, SceGxmContext *deferredContext, P
     deferredContext->state.vdm_buffer_size = size;
 
     // make sure the next call will use the new vdm buffer
+    if (!mem)
+        deferredContext->alloc_space_end = Ptr<uint8_t>();
     deferredContext->alloc_space = deferredContext->alloc_space_end;
 
     return 0;
@@ -4296,6 +4336,11 @@ EXPORT(int, sceGxmSetUniformDataF, void *uniformBuffer, const SceGxmProgramParam
     if (parameter->category != SceGxmParameterCategory::SCE_GXM_PARAMETER_CATEGORY_UNIFORM)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
+    // Components past the parameter's end would be written over whatever follows it.
+    const uint64_t parameter_components = static_cast<uint64_t>(parameter->component_count) * std::max<uint32_t>(parameter->array_size, 1);
+    if (static_cast<uint64_t>(componentOffset) + componentCount > parameter_components)
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
+
     size_t size = 0;
     size_t offset = 0;
     bool is_float = false;
@@ -4401,14 +4446,15 @@ EXPORT(int, sceGxmSetUniformDataF, void *uniformBuffer, const SceGxmProgramParam
         int component_left_to_copy = componentCount;
 
         while (component_left_to_copy > 0) {
-            memcpy(dest, source, component_to_copy_remain_per_elem * comp_size);
+            // Copy no more than was asked for, pad only after a whole element, and
+            // start the next element whole.
+            const int copy_count = std::min(component_to_copy_remain_per_elem, component_left_to_copy);
+            memcpy(dest, source, copy_count * comp_size);
+            dest += comp_size * copy_count + (copy_count == component_to_copy_remain_per_elem ? align_bytes : 0);
+            source += copy_count * comp_size;
 
-            // Add and align destination
-            dest += comp_size * component_to_copy_remain_per_elem + align_bytes;
-            source += component_to_copy_remain_per_elem * comp_size;
-
-            component_left_to_copy -= component_to_copy_remain_per_elem;
-            component_to_copy_remain_per_elem = std::min<int>(4, component_to_copy_remain_per_elem);
+            component_left_to_copy -= copy_count;
+            component_to_copy_remain_per_elem = parameter->component_count;
         }
     }
 
@@ -4814,6 +4860,9 @@ EXPORT(int, sceGxmShaderPatcherForceUnregisterProgram, SceGxmShaderPatcher *shad
     }
 
     SceGxmRegisteredProgram *rp = programId.get(emuenv.mem);
+    renderer::finish(*emuenv.renderer, nullptr);
+    if (emuenv.renderer->render_abort)
+        return 0;
 
     // look for existing programs and free them
     if (rp->program.get(emuenv.mem)->is_vertex()) {
@@ -4932,6 +4981,10 @@ EXPORT(int, sceGxmShaderPatcherReleaseFragmentProgram, SceGxmShaderPatcher *shad
     SceGxmFragmentProgram *const fp = fragmentProgram.get(emuenv.mem);
     --fp->reference_count;
     if (fp->reference_count == 0) {
+        renderer::finish(*emuenv.renderer, nullptr);
+        if (emuenv.renderer->render_abort)
+            return 0;
+
         while (fp->compile_threads_on.load(std::memory_order_acquire) > 0)
             std::this_thread::yield();
 
@@ -4956,6 +5009,10 @@ EXPORT(int, sceGxmShaderPatcherReleaseVertexProgram, SceGxmShaderPatcher *shader
     SceGxmVertexProgram *const vp = vertexProgram.get(emuenv.mem);
     --vp->reference_count;
     if (vp->reference_count == 0) {
+        renderer::finish(*emuenv.renderer, nullptr);
+        if (emuenv.renderer->render_abort)
+            return 0;
+
         while (vp->compile_threads_on.load(std::memory_order_acquire) > 0)
             std::this_thread::yield();
 
@@ -4991,6 +5048,9 @@ EXPORT(int, sceGxmShaderPatcherUnregisterProgram, SceGxmShaderPatcher *shaderPat
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
     SceGxmRegisteredProgram *const rp = programId.get(emuenv.mem);
+    // The next program at this address is another one. What the game did not release stays usable.
+    std::erase_if(shaderPatcher->vertex_program_cache, [&](const auto &entry) { return entry.first.vertex_program.program == rp->program; });
+    std::erase_if(shaderPatcher->fragment_program_cache, [&](const auto &entry) { return entry.first.program == rp->program; });
     rp->program.reset();
 
     free_callbacked(emuenv, thread_id, shaderPatcher, programId);
@@ -5026,8 +5086,9 @@ EXPORT(int, sceGxmSyncObjectDestroy, Ptr<SceGxmSyncObject> syncObject) {
         std::lock_guard<std::mutex> lock(emuenv.gxm.sync_objects_mutex);
         emuenv.gxm.sync_objects.erase(syncObject.get(emuenv.mem));
     }
-    renderer::destroy(syncObject.get(emuenv.mem), *emuenv.renderer);
-    free(emuenv.mem, syncObject);
+    renderer::destroy(syncObject.get(emuenv.mem), *emuenv.renderer, [&mem = emuenv.mem, syncObject]() {
+        free(mem, syncObject);
+    });
 
     return 0;
 }
@@ -5361,27 +5422,28 @@ EXPORT(int, sceGxmTextureSetHeight, SceGxmTexture *texture, uint32_t height) {
     TRACY_FUNC(sceGxmTextureSetHeight, texture, height);
     if (!texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    if (height > 4096)
+    if (height - 1 >= 4096)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
 
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_TILED) {
-        if (texture->mip_count > 1) {
-            if (height >> (texture->mip_count - 1) >> 0x1F) {
-                goto LINEAR;
-            }
-        }
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (((texture->type << 29) != SCE_GXM_TEXTURE_SWIZZLED) && ((texture->type << 29) != SCE_GXM_TEXTURE_TILED)) {
-    LINEAR:
+    // Tiled textures need 32 rows at the smallest mip; swizzled and cube textures
+    // keep a power of two as its log2; the other types keep the size itself
+    // (Zero Time Dilemma).
+    if (texture->texture_type() == SCE_GXM_TEXTURE_TILED) {
+        const uint32_t mip_count = (texture->mip_count + 1) & 15;
+        if ((height >> (mip_count ? mip_count - 1 : 0)) < 32)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
         texture->height = height - 1;
         return 0;
     }
 
-    // TODO: Add support for swizzled textures
-    LOG_WARN("Unimplemented texture format detected in sceGxmTextureSetHeight call.");
+    if (texture->texture_type() & 0xA0000000) {
+        texture->height = height - 1;
+        return 0;
+    }
 
+    if (height & (height - 1))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    texture->height_base2 = std::bit_width(height) - 1;
     return 0;
 }
 
@@ -5557,8 +5619,14 @@ EXPORT(int, sceGxmTextureSetUAddrModeSafe, SceGxmTexture *texture, SceGxmTexture
     if (!texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (!verify_texture_mode(texture, mode))
+    if (!verify_texture_mode(texture, mode)) {
+        const SceGxmTextureType type = texture->texture_type();
+        if (type == SCE_GXM_TEXTURE_CUBE || type == SCE_GXM_TEXTURE_CUBE_ARBITRARY) {
+            texture->uaddr_mode = SCE_GXM_TEXTURE_ADDR_CLAMP;
+            return 0;
+        }
         return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+    }
 
     texture->uaddr_mode = mode;
     return 0;
@@ -5581,8 +5649,14 @@ EXPORT(int, sceGxmTextureSetVAddrModeSafe, SceGxmTexture *texture, SceGxmTexture
     if (!texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
 
-    if (!verify_texture_mode(texture, mode))
+    if (!verify_texture_mode(texture, mode)) {
+        const SceGxmTextureType type = texture->texture_type();
+        if (type == SCE_GXM_TEXTURE_CUBE || type == SCE_GXM_TEXTURE_CUBE_ARBITRARY) {
+            texture->vaddr_mode = SCE_GXM_TEXTURE_ADDR_CLAMP;
+            return 0;
+        }
         return RET_ERROR(SCE_GXM_ERROR_UNSUPPORTED);
+    }
 
     texture->vaddr_mode = mode;
     return 0;
@@ -5590,30 +5664,30 @@ EXPORT(int, sceGxmTextureSetVAddrModeSafe, SceGxmTexture *texture, SceGxmTexture
 
 EXPORT(int, sceGxmTextureSetWidth, SceGxmTexture *texture, uint32_t width) {
     TRACY_FUNC(sceGxmTextureSetWidth, texture, width);
-    if (!texture) {
+    if (!texture)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
-    } else if (width > 4096) {
+    if (width - 1 >= 4096)
         return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
 
-    if ((texture->type << 29) == SCE_GXM_TEXTURE_TILED) {
-        if (texture->mip_count > 1) {
-            if (width >> (texture->mip_count - 1) >> 0x1F) {
-                goto LINEAR;
-            }
-        }
-        return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
-    }
-
-    if (((texture->type << 29) != SCE_GXM_TEXTURE_SWIZZLED) && ((texture->type << 29) != SCE_GXM_TEXTURE_TILED)) {
-    LINEAR:
+    // Tiled textures need 32 columns at the smallest mip; swizzled and cube textures
+    // keep a power of two as its log2; the other types keep the size itself
+    // (Zero Time Dilemma).
+    if (texture->texture_type() == SCE_GXM_TEXTURE_TILED) {
+        const uint32_t mip_count = (texture->mip_count + 1) & 15;
+        if ((width >> (mip_count ? mip_count - 1 : 0)) < 32)
+            return RET_ERROR(SCE_GXM_ERROR_INVALID_VALUE);
         texture->width = width - 1;
         return 0;
     }
 
-    // TODO: Add support for swizzled textures
-    LOG_WARN("Unimplemented texture format detected in sceGxmTextureSetWidth call.");
+    if (texture->texture_type() & 0xA0000000) {
+        texture->width = width - 1;
+        return 0;
+    }
 
+    if (width & (width - 1))
+        return RET_ERROR(SCE_GXM_ERROR_INVALID_ALIGNMENT);
+    texture->width_base2 = std::bit_width(width) - 1;
     return 0;
 }
 
@@ -5840,24 +5914,45 @@ EXPORT(int, sceGxmUnmapMemory, Ptr<void> base) {
     // Make sure the base address are 4KiB-aligned
     Address aligned_base = align_down(base.address(), KiB(4));
 
-    auto ite = emuenv.gxm.memory_mapped_regions.find(aligned_base);
-    if (ite == emuenv.gxm.memory_mapped_regions.end()) {
+    // A map can have been split into several regions, so release all of them. Regions carry the
+    // pointer they were mapped with; fall back to whatever holds the rounded base.
+    const auto collect = [&](const Address owner) {
+        std::vector<Address> found;
+        for (const auto &[part_base, part] : emuenv.gxm.memory_mapped_regions) {
+            if (part.owner == owner)
+                found.push_back(part_base);
+        }
+        return found;
+    };
+
+    std::vector<Address> parts = collect(base.address());
+    if (parts.empty()) {
+        const auto at_base = emuenv.gxm.memory_mapped_regions.find(aligned_base);
+        if (at_base != emuenv.gxm.memory_mapped_regions.end())
+            parts = collect(at_base->second.owner);
+    }
+    if (parts.empty()) {
         return RET_ERROR(SCE_GXM_ERROR_INVALID_POINTER);
     }
 
-    // this memory range may contain trapped region, so untrap everything to make sure
-    // we don't run into issues later
-    // TODO: call a mem function to invalidate the range instead
-    uint8_t *addr_start = base.cast<uint8_t>().get(emuenv.mem);
-    for (volatile uint8_t *addr = addr_start; addr < addr_start + ite->second.size; addr += emuenv.mem.host_page_size) {
-        // this should cause a read and a write
-        *addr = *addr;
+    for (const Address part_base : parts) {
+        const auto ite = emuenv.gxm.memory_mapped_regions.find(part_base);
+
+        // this memory range may contain trapped region, so untrap everything to make sure
+        // we don't run into issues later
+        // TODO: call a mem function to invalidate the range instead
+        uint8_t *addr_start = Ptr<uint8_t>(part_base).get(emuenv.mem);
+        for (volatile uint8_t *addr = addr_start; addr < addr_start + ite->second.size; addr += emuenv.mem.host_page_size) {
+            // this should cause a read and a write
+            *addr = *addr;
+        }
+
+        if (emuenv.renderer->features.enable_memory_mapping && ite->second.size > 0)
+            renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, part_base);
+
+        emuenv.gxm.memory_mapped_regions.erase(ite);
     }
 
-    if (emuenv.renderer->features.enable_memory_mapping && ite->second.size > 0)
-        renderer::send_single_command(*emuenv.renderer, nullptr, renderer::CommandOpcode::MemoryUnmap, true, aligned_base);
-
-    emuenv.gxm.memory_mapped_regions.erase(ite);
     return 0;
 }
 

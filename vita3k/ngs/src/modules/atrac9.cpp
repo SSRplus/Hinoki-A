@@ -61,16 +61,6 @@ void Atrac9Module::on_state_change(const MemState &mem, ModuleData &data, const 
     }
 }
 
-void Atrac9Module::on_param_change(const MemState &mem, ModuleData &data) {
-    Atrac9LogicalState *logical = data.get_logical_state<Atrac9LogicalState>();
-    const SceNgsAT9Params *old_params = reinterpret_cast<SceNgsAT9Params *>(data.last_info.data());
-    const SceNgsAT9Params *new_params = static_cast<SceNgsAT9Params *>(data.info.data.get(mem));
-
-    if (old_params->playback_frequency != new_params->playback_frequency || old_params->playback_scalar != new_params->playback_scalar) {
-        logical->rate_resampler.reset();
-    }
-}
-
 bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, const SceUID thread_id, ModuleData &data, const SceNgsAT9Params *params, SceNgsAT9States *state, Atrac9LogicalState *logical, Atrac9RuntimeState *runtime, std::unique_lock<std::recursive_mutex> &scheduler_lock, std::unique_lock<std::mutex> &voice_lock) {
     const SceNgsAT9BufferParams &bufparam = params->buffer_params[state->current_buffer];
 
@@ -116,6 +106,12 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
                     params->buffer_params[state->current_buffer].buffer.address());
             }
         } else {
+            // A superframe cut by the end of the buffer does not continue at its start.
+            if (!logical->superframe_staging.empty()) {
+                logical->superframe_staging.clear();
+                runtime->decoder->flush();
+                std::memset(&logical->saved_state, 0, sizeof(logical->saved_state));
+            }
             data.invoke_callback(kern, mem, thread_id, SCE_NGS_AT9_LOOPED_BUFFER, logical->current_loop_count,
                 params->buffer_params[state->current_buffer].buffer.address());
         }
@@ -196,6 +192,8 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
     runtime->decoded_superframe_samples.resize(static_cast<size_t>(runtime->decoder->get(DecoderQuery::AT9_SAMPLE_PER_SUPERFRAME)) * sizeof(float) * 2);
     uint32_t decoded_superframe_pos = 0;
     bool got_decode_error = false;
+    // A decoder flush must resume at a superframe boundary, including after errors.
+    const int32_t pos_after_this_superframe = state->current_byte_position_in_buffer + static_cast<int32_t>(superframe_size);
     // decode a whole superframe at a time
     for (uint32_t frame = 0; frame < runtime->decoder->get(DecoderQuery::AT9_FRAMES_IN_SUPERFRAME); frame++) {
         if (!runtime->decoder->send(input, 0)) {
@@ -249,6 +247,11 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
         state->current_byte_position_in_buffer += runtime->decoder->get_es_size();
     }
 
+    if (got_decode_error) {
+        std::fill(runtime->decoded_superframe_samples.begin() + decoded_superframe_pos,
+            runtime->decoded_superframe_samples.end(), 0);
+    }
+
     const int32_t sample_rate = data.parent->rack->system->sample_rate;
     if (params->playback_scalar != 1 || static_cast<int>(std::round(params->playback_frequency)) != sample_rate) {
         LOG_INFO_ONCE("The currently running game requests playback rate scaling when decoding audio. Audio might crackle.");
@@ -269,6 +272,8 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
     }
 
     if (got_decode_error) {
+        // Update before the callback, which may key off and reset this position.
+        state->current_byte_position_in_buffer = pos_after_this_superframe;
         voice_lock.unlock();
         scheduler_lock.unlock();
 
@@ -284,8 +289,6 @@ bool Atrac9Module::decode_more_data(KernelState &kern, const MemState &mem, cons
 
     logical->superframe_staging.clear();
 
-    state->samples_generated_since_key_on += decoded_size * SCE_NGS_MAX_SYSTEM_CHANNELS;
-    state->samples_generated_total += decoded_size * SCE_NGS_MAX_SYSTEM_CHANNELS;
     state->bytes_consumed_since_key_on += superframe_size;
     state->total_bytes_consumed += superframe_size;
     runtime->decoder->export_state(&logical->saved_state);
@@ -332,6 +335,10 @@ bool Atrac9Module::process(KernelState &kern, const MemState &mem, const SceUID 
     }
 
     logical->decoded_pcm.consume_frames(samples_to_be_passed);
+    // Samples count as generated when they play, not when a superframe is
+    // decoded ahead of them (games time their subtitles by it).
+    state->samples_generated_since_key_on += samples_to_be_passed * SCE_NGS_MAX_SYSTEM_CHANNELS;
+    state->samples_generated_total += samples_to_be_passed * SCE_NGS_MAX_SYSTEM_CHANNELS;
 
     return is_finished;
 }

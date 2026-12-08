@@ -55,6 +55,12 @@ uint64_t hash_texture_data(const SceGxmTexture &texture, uint32_t texture_size, 
     const Ptr<const void> data(texture.data_addr << 2);
     uint64_t data_hash = 0;
 
+    // Queued binds may reference memory the guest has already unmapped.
+    if (data.address() && !is_valid_addr_range(mem, data.address(), data.address() + texture_size)) {
+        LOG_WARN_ONCE("Texture data not in valid memory (addr=0x{:08X} size={}), not hashing", data.address(), texture_size);
+        return 0;
+    }
+
     if (data.address()) {
         data_hash = hash_data(data.get(mem), texture_size);
     }
@@ -444,6 +450,16 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
         pixels_per_stride = align(pixels_per_stride, align_width);
         memory_height = align(memory_height, align_height);
 
+        {
+            // bpp may retain the expanded palette size from the previous mip.
+            const uint32_t src_read_size = (pixels_per_stride * memory_height * gxm::bits_per_pixel(base_format)) / 8;
+            const Address src_address = (gxm_texture.data_addr << 2) + total_source_so_far;
+            if (!is_valid_addr_range(mem, src_address, src_address + src_read_size)) {
+                LOG_WARN_ONCE("Texture upload source is not in valid memory (addr=0x{:08X} size={}), skipping upload", src_address, src_read_size);
+                break;
+            }
+        }
+
         // perform all needed conversions (formats not supported by modern GPUs)
         switch (base_format) {
         case SCE_GXM_TEXTURE_BASE_FORMAT_P4:
@@ -486,6 +502,7 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             convert_U8U3U3U2_to_U8U8U8U8(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height);
             pixels = texture_data_decompressed.data();
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8;
+            bytes_per_pixel = 4;
             bpp = 32;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_SE5M9M9M9:
@@ -500,13 +517,17 @@ void TextureCache::upload_texture(const SceGxmTexture &gxm_texture, MemState &me
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10:
             // don't change what openGL is doing (which is completely wrong)
-            if (!is_vulkan || support_a2rgb10) {
+            // Vulkan has no such format and translate_format substitutes RGBA16F, twice as wide, so
+            // the texels always have to be converted. support_a2rgb10 only covers the unorm format.
+            if (!is_vulkan) {
                 LOG_INFO_ONCE("Your device support SCE_GXM_TEXTURE_BASE_FORMAT_U2F10F10F10");
                 break;
             }
             texture_data_decompressed.resize(pixels_per_stride * memory_height * 8);
             convert_u2f10f10f10_to_f16f16f16f16(texture_data_decompressed.data(), pixels, pixels_per_stride, memory_height, fmt);
             pixels = texture_data_decompressed.data();
+            bytes_per_pixel = 8;
+            bpp = 64;
             upload_format = SCE_GXM_TEXTURE_BASE_FORMAT_F16F16F16F16;
             break;
         case SCE_GXM_TEXTURE_BASE_FORMAT_X8U24:
@@ -730,17 +751,13 @@ void TextureCache::cache_and_bind_texture(const SceGxmTexture &gxm_texture, MemS
         // (for example, uniform buffer value and texture data got mixed, so page faults are triggered too many, it's not always good).
         // This works under the assumption that once this big enough texture decided to modify. It will have to modify either all of its data,
         // or replace with an entire new texture.
-        bool should_use_hash = true;
+        // GPU writes bypass page protection, so textures still need hashing.
         if (use_protect && info->texture_size >= mem.host_page_size * 4) {
             range_protect_begin = align(gxm_texture.data_addr << 2, mem.host_page_size);
             range_protect_end = align_down((gxm_texture.data_addr << 2) + info->texture_size, mem.host_page_size);
-
-            if (range_protect_end - range_protect_begin >= mem.host_page_size * 4) {
-                should_use_hash = false;
-            }
         }
 
-        info->use_hash = should_use_hash;
+        info->use_hash = true;
         if (info->use_hash) {
             if (import_textures || export_textures) {
                 info->hash = hash_texture_nostride(gxm_texture, mem);

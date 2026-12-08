@@ -667,6 +667,12 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         stride_bytes = pixel_stride * gxm::bits_per_pixel(base_format) / 8;
     }
     uint32_t total_surface_size = stride_bytes * original_height;
+    if (tiling == SurfaceTiling::Linear && original_height > 0) {
+        // A linear region ends with its last row, not a whole stride later. Measured in full rows a
+        // region that starts part way along one looks like it runs off the end of its surface.
+        total_surface_size = stride_bytes * (original_height - 1)
+            + original_width * gxm::bits_per_pixel(base_format) / 8;
+    }
 
     ColorSurfaceCacheInfo &info = *ite->second;
 
@@ -1028,11 +1034,17 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Sce
 
     const SurfaceTiling tiling = (depth_stencil->get_type() == SCE_GXM_DEPTH_STENCIL_SURFACE_LINEAR) ? SurfaceTiling::Linear : SurfaceTiling::Tiled;
 
-    // check if MSAA is used, the depth buffer is never downscaled
-    if (target->multisample_mode != SCE_GXM_MULTISAMPLE_NONE)
-        memory_height *= 2;
-    if (target->multisample_mode == SCE_GXM_MULTISAMPLE_4X)
-        memory_width *= 2;
+    // the depth buffer is never downscaled, and without downscaling the target already has the size in samples
+    uint32_t samples_per_texel_x = 1;
+    uint32_t samples_per_texel_y = 1;
+    if (static_cast<VKContext *>(state.context)->record.color_surface.downscale) {
+        if (target->multisample_mode != SCE_GXM_MULTISAMPLE_NONE)
+            samples_per_texel_y = 2;
+        if (target->multisample_mode == SCE_GXM_MULTISAMPLE_4X)
+            samples_per_texel_x = 2;
+    }
+    memory_width *= samples_per_texel_x;
+    memory_height *= samples_per_texel_y;
 
     const bool is_stencil_only = depth_stencil->depth_data.address() == 0;
     DepthStencilSurfaceCacheInfo *cached_info = nullptr;
@@ -1084,7 +1096,8 @@ SurfaceRetrieveResult VKSurfaceCache::retrieve_depth_stencil_for_framebuffer(Sce
     cached_info->surface = *depth_stencil;
     cached_info->memory_width = memory_width;
     cached_info->memory_height = memory_height;
-    cached_info->multisample_mode = target->multisample_mode;
+    cached_info->samples_per_texel_x = samples_per_texel_x;
+    cached_info->samples_per_texel_y = samples_per_texel_y;
     cached_info->stride_samples = depth_stencil->get_stride();
     cached_info->tiling = tiling;
 
@@ -1242,10 +1255,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
     ds_surface_queue.set_as_mru(found_info);
 
     // take MSAA into account
-    if (cached_info.multisample_mode != SCE_GXM_MULTISAMPLE_NONE)
-        height /= 2;
-    if (cached_info.multisample_mode == SCE_GXM_MULTISAMPLE_4X)
-        width /= 2;
+    width /= cached_info.samples_per_texel_x;
+    height /= cached_info.samples_per_texel_y;
 
     const bool is_stencil = can_be_stencil;
 
@@ -1362,8 +1373,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_depth_stencil_as_tex
     VKContext *context = reinterpret_cast<VKContext *>(state.context);
     vk::CommandBuffer cmd_buffer = context->prerender_cmd;
 
-    delta_row_samples *= state.res_multiplier;
-    delta_col_samples *= state.res_multiplier;
+    delta_row_samples = static_cast<uint32_t>(delta_row_samples * state.res_multiplier) / cached_info.samples_per_texel_y;
+    delta_col_samples = static_cast<uint32_t>(delta_col_samples * state.res_multiplier) / cached_info.samples_per_texel_x;
 
     read_only.depth_view.transition_to_discard(cmd_buffer, vkutil::ImageLayout::TransferDst, vkutil::ds_subresource_range);
 
@@ -1411,6 +1422,7 @@ Framebuffer &VKSurfaceCache::retrieve_framebuffer_handle(MemState &mem, SceGxmCo
     if (color) {
         color_result = retrieve_color_surface_for_framebuffer(mem, color);
     } else {
+        last_written_surface = nullptr;
         color_result.view = target->color.view;
         color_result.base_image = &target->color;
     }
@@ -1456,7 +1468,7 @@ Framebuffer &VKSurfaceCache::retrieve_framebuffer_handle(MemState &mem, SceGxmCo
         fb_interlock = state.device.createFramebuffer(fb_info);
     }
 
-    return (framebuffer_array[key] = { fb_standard, fb_interlock, color_result.base_image });
+    return (framebuffer_array[key] = { fb_standard, fb_interlock, color_result.base_image, framebuffer_width, framebuffer_height });
 }
 
 // A surface holding all of [address, address + size), for reads that start inside a surface. From
@@ -1530,8 +1542,11 @@ bool VKSurfaceCache::check_for_surface(MemState &mem, Address source_address, Ca
             surface_cmd = vkutil::create_single_time_command(state.device, state.multithread_command_pool);
 
             context.render_cmd = surface_cmd;
+            // the surface of the scene being drawn is still to be written back
+            ColorSurfaceCacheInfo *const scene_surface = last_written_surface;
             last_written_surface = &surface;
             returned_info = perform_surface_sync();
+            last_written_surface = scene_surface;
             context.render_cmd = prev_cmd;
 
             surface_cmd.end();

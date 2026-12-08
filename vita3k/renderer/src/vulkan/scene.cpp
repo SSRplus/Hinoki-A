@@ -943,7 +943,16 @@ void draw(VKContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format
             }
         }
     } else {
-        context.render_cmd.drawIndexed(count, instance_count, 0, base_vertex, 0);
+        OverlapCutter::Part last_part{ 0, static_cast<uint32_t>(count) };
+        if (uses_framebuffer_fetch && !uses_interlock && context.state.features.direct_fragcolor && !context.record.skip_color_output && instance_count == 1) {
+            const std::span<const OverlapCutter::Part> parts = context.overlap_cutter.cut_draw(context.record, mem, indices_ptr, type, format, static_cast<uint32_t>(count), base_vertex);
+            for (const OverlapCutter::Part &part : parts.first(parts.size() - 1)) {
+                context.render_cmd.drawIndexed(part.index_count, 1, part.first_index, base_vertex, 0);
+                framebuffer_fetch_barrier(context);
+            }
+            last_part = parts.back();
+        }
+        context.render_cmd.drawIndexed(last_part.index_count, instance_count, last_part.first_index, base_vertex, 0);
     }
     if (context.vertex_store_pipeline && count && instance_count) {
         // the same vertices again, this time with the vertex program's memory writes and nothing drawn

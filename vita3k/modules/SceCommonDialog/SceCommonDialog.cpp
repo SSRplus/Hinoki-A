@@ -25,6 +25,7 @@
 #include <io/functions.h>
 #include <io/vfs.h>
 #include <lang/state.h>
+#include <mem/functions.h>
 #include <net/state.h>
 #include <packages/functions.h>
 #include <util/log.h>
@@ -121,7 +122,7 @@ EXPORT(int, sceCommonDialogSetConfigParam) {
 
 EXPORT(int, sceCommonDialogUpdate) {
     TRACY_FUNC(sceCommonDialogUpdate);
-    return UNIMPLEMENTED();
+    return 0;
 }
 
 EXPORT(int, sceCompanionUtilDialogAbort) {
@@ -788,6 +789,9 @@ EXPORT(int, sceNpTrophySetupDialogGetResult, Ptr<SceNpTrophySetupDialogResult> r
 EXPORT(int, sceNpTrophySetupDialogGetStatus) {
     TRACY_FUNC(sceNpTrophySetupDialogGetStatus);
     complete_trophy_setup_dialog(emuenv.common_dialog);
+    if (emuenv.common_dialog.type != TROPHY_SETUP_DIALOG)
+        return SCE_COMMON_DIALOG_STATUS_NONE;
+
     return emuenv.common_dialog.status;
 }
 
@@ -992,7 +996,12 @@ static void check_save_file(const uint32_t index, EmuEnvState &emuenv, const cha
                 const auto thumbnail_path = translate_path(empty_param->iconPath.get(emuenv.mem), device, emuenv.io.device_paths);
                 vfs::read_file(VitaIoDevice::ux0, icon_buf_tmp, emuenv.vita_fs_path, thumbnail_path);
             } else if (iconBuf && (iconBufSize > 0)) {
-                icon_buf_tmp.insert(icon_buf_tmp.end(), iconBuf, iconBuf + iconBufSize);
+                const Address icon_start = empty_param->iconBuf.address();
+                if (is_valid_addr_range(emuenv.mem, icon_start, icon_start + iconBufSize - 1)) {
+                    icon_buf_tmp.insert(icon_buf_tmp.end(), iconBuf, iconBuf + iconBufSize);
+                } else {
+                    LOG_WARN("Save slot {} icon buffer 0x{:X} of 0x{:X} bytes is not mapped, skipping the icon", index, icon_start, iconBufSize);
+                }
             }
         }
     } else {
@@ -1337,7 +1346,11 @@ EXPORT(SceInt32, sceSaveDataDialogGetResult, SceSaveDataDialogResult *result) {
         }
         if (result->slotInfo && selected < save_dialog.slot_info.size()) {
             result_slotinfo->isExist = save_dialog.slot_info[selected].isExist;
-            result_slotinfo->slotParam = save_dialog.slot_info[selected].slotParam;
+            // slotParam is the game's buffer for the details of the slot
+            SceAppUtilSaveDataSlotParam slot_param;
+            if (result_slotinfo->slotParam && result_slotinfo->isExist && selected < save_dialog.slot_id.size()
+                && sdslot_read_slot_param(emuenv, save_dialog.slot_id[selected], &slot_param, export_name))
+                copy_to_guest(emuenv.mem, result_slotinfo->slotParam.address(), &slot_param, sizeof(slot_param));
         }
         result->userdata = save_dialog.userdata;
         return 0;

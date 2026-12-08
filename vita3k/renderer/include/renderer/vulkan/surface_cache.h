@@ -60,6 +60,8 @@ struct Framebuffer {
     vk::Framebuffer shader_interlock;
     // base color image used by the framebuffer
     vkutil::Image *base_image;
+    uint32_t width;
+    uint32_t height;
 };
 
 struct CastedTexture {
@@ -159,7 +161,9 @@ struct DepthStencilSurfaceCacheInfo : public SurfaceCacheInfo {
     int32_t memory_height;
     // stride in samples
     uint32_t stride_samples;
-    SceGxmMultisampleMode multisample_mode;
+    // samples in memory for each texel of the image
+    uint32_t samples_per_texel_x = 1;
+    uint32_t samples_per_texel_y = 1;
 
     // used when reading from this depth stencil in a shader with texture viewport enabled
     vk::ImageView depth_view = nullptr;

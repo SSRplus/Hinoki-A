@@ -186,7 +186,8 @@ static int create_decoder(EmuEnvState &emuenv, SceAudiodecCtrl *ctrl, SceAudiode
         state->recipes[handle] = { codec, { info.config_data, 0, 0 } };
 
         info.channels = decoder->get(DecoderQuery::CHANNELS);
-        info.bit_rate = decoder->get(DecoderQuery::BIT_RATE);
+        // The Vita reports kbps; the decoder counts bits per second.
+        info.bit_rate = (decoder->get(DecoderQuery::BIT_RATE) + 500) / 1000;
         info.sample_rate = decoder->get(DecoderQuery::SAMPLE_RATE);
         info.super_frame_size = decoder->get(DecoderQuery::AT9_SUPERFRAME_SIZE);
         info.frames_in_super_frame = decoder->get(DecoderQuery::AT9_FRAMES_IN_SUPERFRAME);
@@ -370,7 +371,11 @@ EXPORT(int, sceAudiodecGetContextSize, SceAudiodecCtrl *pCtrl, SceAudiodecCodec 
 
     switch (codecType) {
     case SCE_AUDIODEC_TYPE_AT9: {
-        const std::uint32_t at9Factor = getAt9Factor(reinterpret_cast<std::uint8_t *>(&pCtrl->info.get(emuenv.mem)->at9.config_data));
+        const SceAudiodecInfo *info = pCtrl->info.get(emuenv.mem);
+        if (!info)
+            return SCE_AUDIODEC_ERROR_INVALID_PTR;
+
+        const std::uint32_t at9Factor = getAt9Factor(reinterpret_cast<const std::uint8_t *>(&info->at9.config_data));
         if (at9Factor == 1 || at9Factor == 2) {
             return 0x400 * at9Factor + 0x400;
         }
