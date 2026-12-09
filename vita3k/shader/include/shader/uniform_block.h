@@ -46,6 +46,9 @@ struct RenderFragUniformBlock {
     // for the texture units in surface_mask
     float surface_lod = 0.0f;
     uint32_t surface_mask = 0;
+    // texture units that read a 64-bit F16/F32F32 surface for its bytes through a R16G16B16A16_UNORM carrier
+    // (NaN-free): the shader rebuilds the two 32-bit words after sampling. From Vita3K-Plus (nckstwrt)
+    uint32_t raw_cast_mask = 0;
 };
 
 enum FragUniformFieldId : uint32_t {
@@ -55,7 +58,8 @@ enum FragUniformFieldId : uint32_t {
     FRAG_UNIFORM_use_raw_image,
     FRAG_UNIFORM_res_multiplier,
     FRAG_UNIFORM_surface_lod,
-    FRAG_UNIFORM_surface_mask
+    FRAG_UNIFORM_surface_mask,
+    FRAG_UNIFORM_raw_cast_mask
 };
 
 template <typename T>

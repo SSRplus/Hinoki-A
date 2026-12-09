@@ -31,6 +31,9 @@ namespace gxm {
 SceGxmColorBaseFormat get_base_format(SceGxmColorFormat src);
 size_t bits_per_pixel(SceGxmColorBaseFormat base_format);
 size_t get_stride_in_bytes(const SceGxmColorFormat src, const std::size_t stride_in_pixels);
+// For a one-channel color surface: which component of the fragment color the surface stores
+// (3 for U8_A / S8_A, 1 for the _G formats), or -1 when it is the first one (or not a one-channel surface)
+int one_channel_source_component(SceGxmColorFormat src);
 
 // Textures.
 uint32_t get_width(const SceGxmTexture &texture);

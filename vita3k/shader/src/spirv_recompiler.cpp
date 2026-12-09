@@ -1075,7 +1075,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
     }
 
     if (program_type == SceGxmProgramType::Fragment) {
-        std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, f32, b.makeUintType(32) };
+        std::vector<spv::Id> uniform_composition = { f32, f32, f32, f32, f32, f32, b.makeUintType(32), b.makeUintType(32) };
         if (uniform_buffer_count > 0)
             uniform_composition.push_back(buffer_addresses_type);
         if (uniform_texture_count > 0) {
@@ -1101,6 +1101,7 @@ static SpirvShaderParameters create_parameters(spv::Builder &b, const SceGxmProg
         ADD_FRAG_UNIFORM_MEMBER(res_multiplier);
         ADD_FRAG_UNIFORM_MEMBER(surface_lod);
         ADD_FRAG_UNIFORM_MEMBER(surface_mask);
+        ADD_FRAG_UNIFORM_MEMBER(raw_cast_mask);
 
 #undef ADD_FRAG_UNIFORM_MEMBER
         // the resolution multiplier does not require a high precision
@@ -1650,6 +1651,15 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
 
     if (!is_float_data_type(color_val_operand.type))
         color = utils::convert_to_float(b, utils, color, color_val_operand.type, true);
+
+    // A one-channel surface (U8_A, F16_G...) keeps a component other than the first one, but the Vulkan
+    // image holds a single red channel: move the wanted component there. From Vita3K-Plus (nckstwrt)
+    const int one_channel_source = gxm::one_channel_source_component(translate_state.hints->color_format);
+    if (one_channel_source > 0) {
+        const spv::Id f32 = b.makeFloatType(32);
+        const spv::Id chan = b.createCompositeExtract(color, f32, static_cast<unsigned>(one_channel_source));
+        color = b.createCompositeConstruct(b.makeVectorType(f32, 4), { chan, chan, chan, chan });
+    }
 
     if (program.is_frag_color_used() && features.should_use_shader_interlock()) {
         spv::Id signed_i32 = b.makeIntType(32);

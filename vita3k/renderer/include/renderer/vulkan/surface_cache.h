@@ -179,6 +179,8 @@ struct TextureLookupResult {
     vkutil::ImageLayout layout;
     vk::Format format;
     bool has_mipmaps = false;
+    // the image carries the four 16-bit halves of a 64-bit store (R16G16B16A16_UNORM): the shader rebuilds the words
+    bool is_raw_bits = false;
 };
 
 // result when trying to retrieve a surface from the surface cache
