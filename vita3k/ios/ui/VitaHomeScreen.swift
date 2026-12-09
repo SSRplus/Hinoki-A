@@ -38,11 +38,15 @@ struct VitaSpace {
     /// A LiveArea's space: its 840 x 500 card (drawn at 44...544 in Vita pixels) placed in the room below
     /// the information bar with the same gap above and below it, shrunk on a phone so the bottom isn't
     /// cut off by the screen edge, and centred on a taller screen
-    func liveArea(below bar: CGFloat, gap: CGFloat = 12) -> VitaSpace {
+    /// The gap above the card is larger than the one below it, so the card reads as resting low
+    /// rather than hanging from the bar
+    func liveArea(below bar: CGFloat, top: CGFloat = 36, bottom: CGFloat = 12) -> VitaSpace {
         var copy = self
         let room = max(height - bar, 1)
-        copy.fit = min(1, max(room - 2 * gap, 1) / 500)
-        let cardTop = bar + (room - 500 * copy.fit) / 2
+        copy.fit = min(1, max(room - top - bottom, 1) / 500)
+        let spare = room - 500 * copy.fit
+        // Spare room split in the same proportion as the gaps (top first), on any screen
+        let cardTop = bar + spare * top / (top + bottom)
         copy.dropY = cardTop - 44 * copy.fit
         return copy
     }
@@ -2100,9 +2104,9 @@ struct VitaLiveArea: View {
     }
 
     var body: some View {
-        // The card sits in the room below the information bar (48 Vita pixels with its buttons) with an
-        // even gap above and below: it used to run into the bottom edge of the screen with the gate
-        // high up in it, which read as the whole LiveArea sitting too high
+        // The card sits in the room below the information bar (48 Vita pixels with its buttons), a little
+        // more space above it than below: it used to run into the bottom edge of the screen with the
+        // gate high up in it, which read as the whole LiveArea sitting too high
         let screen = space
         let space = screen.liveArea(below: 48)
         let style = LiveAreaTemplate.styles[template.style] ?? LiveAreaTemplate.styles["a1"]!
@@ -2164,8 +2168,11 @@ struct VitaLiveArea: View {
 
             // Games whose LiveArea has no frames of their own get a strip with their details along the bottom
             if !hasFrames {
+                // Along the bottom edge of the card
                 VitaInfoStrip(app: app, space: space)
                     .frame(width: space.len(840), alignment: .leading)
+                    .frame(height: space.len(124), alignment: .bottom)
+                    .clipShape(RoundedRectangle(cornerRadius: space.len(6), style: .continuous))
                     .position(x: space.x(60 + 420), y: space.y(544 - 62))
             }
 
