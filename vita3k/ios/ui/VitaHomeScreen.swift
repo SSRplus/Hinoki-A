@@ -35,6 +35,17 @@ struct VitaSpace {
     /// fit there (a phone: a LiveArea's frames reach 540 of 544, so a plain drop pushed the lowest ones
     /// off the screen) and centred in it when there is room to spare (an iPad, where the 960 x 544
     /// screen sat at the top of a taller view with the empty space all below it)
+    /// A LiveArea's space: its 840 x 500 card (drawn at 44...544 in Vita pixels) placed in the room below
+    /// the information bar with the same gap above and below it, shrunk on a phone so the bottom isn't
+    /// cut off by the screen edge, and centred on a taller screen
+    func liveArea(below bar: CGFloat, gap: CGFloat = 12) -> VitaSpace {
+        var copy = self
+        let room = max(height - bar, 1)
+        copy.fit = min(1, max(room - 2 * gap, 1) / 500)
+        let cardTop = bar + (room - 500 * copy.fit) / 2
+        copy.dropY = cardTop - 44 * copy.fit
+        return copy
+    }
     func dropped(_ vita: CGFloat) -> VitaSpace {
         var copy = self
         let room = max(height - vita, 1)
@@ -2089,12 +2100,17 @@ struct VitaLiveArea: View {
     }
 
     var body: some View {
-        // The LiveArea's artwork starts 44 Vita pixels down, under the information bar (48 with its
-        // buttons): on a phone it was drawn that much too high, its top buttons and corner bubble hidden
+        // The card sits in the room below the information bar (48 Vita pixels with its buttons) with an
+        // even gap above and below: it used to run into the bottom edge of the screen with the gate
+        // high up in it, which read as the whole LiveArea sitting too high
         let screen = space
-        let space = screen.dropped(44)
+        let space = screen.liveArea(below: 48)
         let style = LiveAreaTemplate.styles[template.style] ?? LiveAreaTemplate.styles["a1"]!
-        let gate = CGRect(x: 960 - style.gate.x, y: 544 - style.gate.y, width: 280, height: 158)
+        let hasFrames = template.frames.contains(where: { style.frames[$0.id] != nil && (image($0.background) != nil || image($0.image) != nil || $0.text != nil) })
+        // Without frames of its own around it, the gate goes in the middle of the space between the
+        // button row and the details strip instead of the template's spot, which is high up in the card
+        let gateY: CGFloat = hasFrames ? 544 - style.gate.y : (44 + 46 + 40 + (544 - 62 - 34)) / 2 - 79
+        let gate = CGRect(x: 960 - style.gate.x, y: gateY, width: 280, height: 158)
         ZStack(alignment: .topLeading) {
             // Behind the LiveArea: the home wallpaper, darkened
             VitaWallpaper(theme: theme, page: 0)
@@ -2147,7 +2163,7 @@ struct VitaLiveArea: View {
             }
 
             // Games whose LiveArea has no frames of their own get a strip with their details along the bottom
-            if !template.frames.contains(where: { style.frames[$0.id] != nil && (image($0.background) != nil || image($0.image) != nil || $0.text != nil) }) {
+            if !hasFrames {
                 VitaInfoStrip(app: app, space: space)
                     .frame(width: space.len(840), alignment: .leading)
                     .position(x: space.x(60 + 420), y: space.y(544 - 62))
