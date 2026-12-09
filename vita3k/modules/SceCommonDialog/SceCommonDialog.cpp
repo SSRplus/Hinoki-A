@@ -25,7 +25,6 @@
 #include <io/functions.h>
 #include <io/vfs.h>
 #include <lang/state.h>
-#include <mem/functions.h>
 #include <net/state.h>
 #include <packages/functions.h>
 #include <util/log.h>
@@ -1346,11 +1345,7 @@ EXPORT(SceInt32, sceSaveDataDialogGetResult, SceSaveDataDialogResult *result) {
         }
         if (result->slotInfo && selected < save_dialog.slot_info.size()) {
             result_slotinfo->isExist = save_dialog.slot_info[selected].isExist;
-            // slotParam is the game's buffer for the details of the slot
-            SceAppUtilSaveDataSlotParam slot_param;
-            if (result_slotinfo->slotParam && result_slotinfo->isExist && selected < save_dialog.slot_id.size()
-                && sdslot_read_slot_param(emuenv, save_dialog.slot_id[selected], &slot_param, export_name))
-                copy_to_guest(emuenv.mem, result_slotinfo->slotParam.address(), &slot_param, sizeof(slot_param));
+            result_slotinfo->slotParam = save_dialog.slot_info[selected].slotParam;
         }
         result->userdata = save_dialog.userdata;
         return 0;
