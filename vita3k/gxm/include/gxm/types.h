@@ -1235,9 +1235,6 @@ struct SceGxmTexture {
         return (count == 0) ? 1 : count; // 0 count is no mip chain, but there's still top level...
     }
 
-    uint32_t true_lod_min() const {
-        return (lod_min0 << 2) | lod_min1;
-    }
 };
 
 static_assert(sizeof(SceGxmTexture) == 16);
