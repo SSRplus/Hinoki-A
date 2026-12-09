@@ -13,6 +13,8 @@
 #           vertex-realign=off: only if a game's models break since vertex realignment (v1.2.0)
 #           native-pvrtc=off: PVRTC textures decompressed for this game, as before v1.6.0 (textures that look wrong)
 #           clip-planes=off: a vertex program's own clip planes dropped, as before v1.6.0 (geometry cut away)
+#           frag-output-offset=on: fragment shaders read their colour from where the program says for every
+#           output type, and vertex positions are invariant (dark scenes, missing textures)
 # Lines starting with # are ignored.
 
 # Gravity Rush (US, EU): without surface sync the bloom builds up and scenes are far too bright
@@ -95,3 +97,10 @@ PCSE00277 high-accuracy=on | High accuracy: fixes the washed-out levels and miss
 PCSB00360 high-accuracy=on | High accuracy: fixes the washed-out levels and missing sprites (screen-reading blends and layers drawn into textures)
 PCSG00363 high-accuracy=on | High accuracy: fixes the washed-out levels and missing sprites (screen-reading blends and layers drawn into textures)
 PCSH00118 high-accuracy=on | High accuracy: fixes the washed-out levels and missing sprites (screen-reading blends and layers drawn into textures)
+
+# Call of Duty: Black Ops Declassified (US, EU, EU, JP): dark scenes and missing textures
+# (Vita3K/compatibility#993, #465, #2430, #963; fix from upstream PR 4554)
+PCSE00097 frag-output-offset=on | Shader fix for the dark scenes and missing textures
+PCSB00213 frag-output-offset=on | Shader fix for the dark scenes and missing textures
+PCSB00232 frag-output-offset=on | Shader fix for the dark scenes and missing textures
+PCSG00135 frag-output-offset=on | Shader fix for the dark scenes and missing textures

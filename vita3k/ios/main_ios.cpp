@@ -693,8 +693,11 @@ int main(int argc, char *argv[]) {
         const bool realign_off = v3k_game_fix_flag(title_id.c_str(), "vertex-realign") == 0
             || (user_realign_off && user_realign_off[0] == '1');
         setenv("V3K_VERTEX_REALIGN", realign_off ? "0" : "1", 1);
+        // (the library sets it from the game's own setting before every launch; the fix only adds to it)
         if (v3k_game_fix_flag(title_id.c_str(), "precise-math") == 1)
             setenv("V3K_PRECISE_SHADER_MATH", "1", 1);
+        // Fragment output start for every output type, and an invariant position (frag-output-offset=on)
+        setenv("V3K_FRAG_OUTPUT_OFFSET", v3k_game_fix_flag(title_id.c_str(), "frag-output-offset") == 1 ? "1" : "0", 1);
         const bool saved_mapping_on = v3k_game_uses_memory_mapping(title_id.c_str());
         const bool saved_async_on = v3k_game_uses_async_shaders(title_id.c_str());
         LOG_INFO("{}", ios::game_audio_started());

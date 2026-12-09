@@ -17,6 +17,8 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 
 #include <shader/spirv_recompiler.h>
+
+#include <cstdlib>
 #include <shader/uniform_block.h>
 #include <shader/usse_disasm.h>
 #include <shader/usse_program_analyzer.h>
@@ -1637,7 +1639,13 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
         precision = spv::NoPrecision;
 
     int reg_off = 0;
-    if (!program.is_native_color() && (vertex_varyings_ptr->output_param_type == 1 || vertex_varyings_ptr->output_param_type == 3)) {
+    // A game's fix can take the fragment output start for every output type (frag-output-offset=on,
+    // upstream PR 4554: CoD Black Ops Declassified drew dark without it); by default only types 1 and 3
+    static const auto any_output_offset = [] {
+        const char *value = std::getenv("V3K_FRAG_OUTPUT_OFFSET");
+        return value && value[0] == '1';
+    };
+    if (!program.is_native_color() && (any_output_offset() || vertex_varyings_ptr->output_param_type == 1 || vertex_varyings_ptr->output_param_type == 3)) {
         reg_off = vertex_varyings_ptr->fragment_output_start;
         if (reg_off != 0) {
             LOG_INFO("Non zero pa offset: {} at {}", reg_off, translate_state.hash.c_str());
@@ -1844,6 +1852,10 @@ static spv::Function *make_vert_finalize_function(spv::Builder &b, const SpirvSh
 
             if (vo == SCE_GXM_VERTEX_PROGRAM_OUTPUT_POSITION) {
                 b.addDecoration(out_var, spv::DecorationBuiltIn, spv::BuiltInPosition);
+                // the same position in every pass of a multipass effect (no depth fighting), with the
+                // same fix as the fragment output start
+                if (const char *value = std::getenv("V3K_FRAG_OUTPUT_OFFSET"); value && value[0] == '1')
+                    b.addDecoration(out_var, spv::DecorationInvariant);
 
                 // Transform screen space coordinate to ndc when viewport is disabled.
                 const spv::Id f32 = b.makeFloatType(32);

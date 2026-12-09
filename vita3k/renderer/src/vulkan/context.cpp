@@ -652,6 +652,19 @@ void VKContext::stop_recording(const SceGxmNotification &notif1, const SceGxmNot
         return;
     }
 
+    // A scene with no draws still clears its depth stencil (upstream PR 4554): a mask update pass
+    // can't clear it, and a scene that never started a render pass never cleared it at all
+    if (is_first_scene_draw && initial_depth_stencil_clear && in_maskupdate_pass)
+        stop_render_pass();
+    if (is_first_scene_draw && initial_depth_stencil_clear && !in_renderpass) {
+        // no draw selected a macroblock: clear the whole target
+        const bool previous_ignore_macroblock = ignore_macroblock;
+        if (last_macroblock_x == static_cast<uint16_t>(~0))
+            ignore_macroblock = true;
+        start_render_pass(false);
+        ignore_macroblock = previous_ignore_macroblock;
+    }
+
     if (in_renderpass)
         stop_render_pass();
 
