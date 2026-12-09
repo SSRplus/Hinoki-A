@@ -549,7 +549,13 @@ struct VitaWallpaper: View {
                     VitaStyledBackground(style: style, animated: animated)
                 }
             } else if let image = VitaFirmware.image(atPath: theme.wallpapers[min(page, theme.wallpapers.count - 1)]) {
-                Image(uiImage: image).resizable().scaledToFill()
+                // A theme's picture fills the screen without changing the layout's size: drawn as an
+                // overlay of an empty view, cropped to it. As a plain scaledToFill image, a picture less
+                // wide than the screen made the whole screen's layout taller than the screen, centred,
+                // so everything placed on it (a LiveArea above all) sat about 30 points too high
+                Color.clear
+                    .overlay(Image(uiImage: image).resizable().scaledToFill())
+                    .clipped()
                     .id(page)
                     .transition(.opacity)
             }
