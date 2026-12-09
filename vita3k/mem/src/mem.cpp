@@ -248,6 +248,20 @@ bool is_valid_addr_range(const MemState &state, Address start, Address end) {
     return state.allocator.free_slot_count(start_page, end_page) == 0;
 }
 
+bool is_valid_addr_range_size(const MemState &state, const Address start, const uint64_t size) {
+    if (size == 0)
+        return true;
+
+    if (static_cast<uint64_t>(start) >= TOTAL_MEM_SIZE
+        || size > TOTAL_MEM_SIZE - static_cast<uint64_t>(start))
+        return false;
+    const uint64_t end = static_cast<uint64_t>(start) + size;
+
+    const uint32_t start_page = start / STANDARD_PAGE_SIZE;
+    const uint32_t end_page = static_cast<uint32_t>((end + STANDARD_PAGE_SIZE - 1) / STANDARD_PAGE_SIZE);
+    return state.allocator.free_slot_count(start_page, end_page) == 0;
+}
+
 static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name, const bool force) {
     int page_num;
     if (force) {
