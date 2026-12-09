@@ -475,7 +475,7 @@ private:
     id<MTLTexture> NextFrameGenerationColor();
     /// Every 20th frame generation picture is checked against the game's own top screen: a picture
     /// that comes out black while the game's screen isn't counts a strike (fg_black_strikes).
-    void ProbeFrameGenerationPicture(id<MTLTexture> picture);
+    void ProbeFrameGenerationPicture(id<MTLTexture> picture, const Layout::FramebufferLayout& layout);
     /// A frame without frame generation through the display link (display sync), see
     /// QualityOptions::display_sync. False when the display link could not be started.
     bool RenderDisplaySynced(CAMetalLayer* target, const Layout::FramebufferLayout& layout);
@@ -2331,8 +2331,11 @@ id<MTLTexture> RendererMetal::NextFrameGenerationColor() {
     return fg_color[fg_color_index];
 }
 
-void RendererMetal::ProbeFrameGenerationPicture(id<MTLTexture> picture) {
-    if (picture == nil || ++fg_probe_counter % 20 != 0) {
+void RendererMetal::ProbeFrameGenerationPicture(id<MTLTexture> picture,
+                                                const Layout::FramebufferLayout& layout) {
+    // Compared with the top screen, so only while the top screen is shown (a bottom screen only
+    // layout could otherwise look black next to a lit top screen)
+    if (picture == nil || !layout.top_screen_enabled || ++fg_probe_counter % 20 != 0) {
         return;
     }
     const ScreenInfo& top = screen_infos[0];
@@ -2467,7 +2470,7 @@ void RendererMetal::RenderGenerated(CAMetalLayer* target,
     id<MTLRenderCommandEncoder> encoder = scheduler.BeginRendering(desc);
     DrawScreens(encoder, layout);
     scheduler.EndEncoding();
-    ProbeFrameGenerationPicture(current);
+    ProbeFrameGenerationPicture(current, layout);
 #if AZAHAR_HAS_METALFX
     upscale_pass = UpscalePass::Off;
 #endif
