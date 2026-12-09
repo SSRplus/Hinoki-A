@@ -471,6 +471,11 @@ private:
     bool UseFrameGeneration(const Layout::FramebufferLayout& layout);
     void RenderGenerated(CAMetalLayer* target, const Layout::FramebufferLayout& layout);
     bool RenderPacedPlain(const Layout::FramebufferLayout& layout);
+    /// The next frame generation picture the display link is not using (on screen or waiting).
+    id<MTLTexture> NextFrameGenerationColor();
+    /// Every 20th frame generation picture is checked against the game's own top screen: a picture
+    /// that comes out black while the game's screen isn't counts a strike (fg_black_strikes).
+    void ProbeFrameGenerationPicture(id<MTLTexture> picture);
     /// A frame without frame generation through the display link (display sync), see
     /// QualityOptions::display_sync. False when the display link could not be started.
     bool RenderDisplaySynced(CAMetalLayer* target, const Layout::FramebufferLayout& layout);
@@ -587,6 +592,10 @@ private:
     std::atomic<u32> fg_epoch{0};
     /// Made frames that failed in a row: when the interpolation rejects every frame, stop.
     std::atomic<u32> fg_failures{0};
+    /// Checks in a row that found the frame generation picture black and the game's screen not
+    /// (ProbeFrameGenerationPicture); shared with the GPU's completion handlers.
+    std::shared_ptr<std::atomic<int>> fg_black_strikes = std::make_shared<std::atomic<int>>(0);
+    u32 fg_probe_counter{};
     /// When the last real frame is set to reach the screen (CACurrentMediaTime), which spaces the
     /// frames after it evenly. Used by the callbacks that show the frames.
     std::atomic<double> fg_last_real_time{0.0};
@@ -1797,6 +1806,19 @@ bool RendererMetal::UseFrameGeneration(const Layout::FramebufferLayout& layout) 
             LOG_WARNING(Render, "Frame generation is not available for this screen size");
         }
     }
+    if (fg_ready && fg_black_strikes->load(std::memory_order_relaxed) >= 3) {
+        // Pilotwings Resort at 60 Hz: the screens went black as soon as frame generation was on.
+        // Whatever makes the pictures come out black, the game must stay visible: frame
+        // generation stops for this game session and the game's own frames are shown.
+        LOG_WARNING(Render, "Frame generation stopped: its pictures came out black while the "
+                            "game's screen was not; showing the game's own frames");
+        fg_black_strikes->store(0, std::memory_order_relaxed);
+        StopPacer();
+        fg_ready = false;
+        fg_failed = true;
+        fg_prev = -1;
+        return false;
+    }
     if (fg_ready && fg_failures.load(std::memory_order_relaxed) >= 120) {
         LOG_WARNING(Render, "Frame generation stopped: the interpolation rejected 120 frames in a "
                             "row");
@@ -2287,6 +2309,111 @@ bool RendererMetal::EncodeMetalFX(id<MTLCommandBuffer> buffer, id<MTLTexture> co
     return true;
 }
 
+id<MTLTexture> RendererMetal::NextFrameGenerationColor() {
+    // Picking the next one in turn drew over a picture the display link had not shown yet when
+    // the frames came faster than the display took them (the same fix as the display sync path).
+    std::shared_ptr<DisplayPacer> pacer = fg_pacer;
+    for (u32 tries = 0; tries < FG_COLORS; ++tries) {
+        fg_color_index = (fg_color_index + 1) % FG_COLORS;
+        const id<MTLTexture> candidate = fg_color[fg_color_index];
+        if (!pacer) {
+            break;
+        }
+        std::scoped_lock lock{pacer->mutex};
+        bool in_use = candidate == pacer->on_screen.texture;
+        for (const DisplayPacer::Frame& frame : pacer->waiting) {
+            in_use = in_use || frame.texture == candidate;
+        }
+        if (!in_use) {
+            break;
+        }
+    }
+    return fg_color[fg_color_index];
+}
+
+void RendererMetal::ProbeFrameGenerationPicture(id<MTLTexture> picture) {
+    if (picture == nil || ++fg_probe_counter % 20 != 0) {
+        return;
+    }
+    const ScreenInfo& top = screen_infos[0];
+    id<MTLTexture> source = top.texture;
+    if (source == nil || source.width == 0 || source.height == 0) {
+        return;
+    }
+    const MTLPixelFormat format = source.pixelFormat;
+    const bool bgra = format == MTLPixelFormatBGRA8Unorm || format == MTLPixelFormatBGRA8Unorm_sRGB;
+    const bool rgba = format == MTLPixelFormatRGBA8Unorm || format == MTLPixelFormatRGBA8Unorm_sRGB;
+    if (!bgra && !rgba) {
+        return; // Only 8-bit color can be read back as is
+    }
+    constexpr std::array<f32, 3> spots{0.3f, 0.5f, 0.7f};
+    constexpr u32 count = static_cast<u32>(spots.size() * spots.size());
+    id<MTLBuffer> buffer = [instance.GetDevice() newBufferWithLength:count * 2 * 4
+                                                             options:MTLResourceStorageModeShared];
+    if (buffer == nil) {
+        return;
+    }
+    id<MTLBlitCommandEncoder> blit = [scheduler.CommandBuffer() blitCommandEncoder];
+    u32 index = 0;
+    for (const f32 fy : spots) {
+        for (const f32 fx : spots) {
+            // The picture, inside the area of the screens
+            const u32 px = std::min<u32>(static_cast<u32>(fg_area_x + fg_area_width * fx),
+                                         static_cast<u32>(picture.width) - 1);
+            const u32 py = std::min<u32>(static_cast<u32>(fg_area_y + fg_area_height * fy),
+                                         static_cast<u32>(picture.height) - 1);
+            [blit copyFromTexture:picture
+                             sourceSlice:0
+                             sourceLevel:0
+                            sourceOrigin:MTLOriginMake(px, py, 0)
+                              sourceSize:MTLSizeMake(1, 1, 1)
+                                toBuffer:buffer
+                       destinationOffset:index * 4
+                  destinationBytesPerRow:4
+                destinationBytesPerImage:4];
+            // The game's top screen, inside the part of its texture that is shown
+            const f32 u = top.texcoords.left + (top.texcoords.right - top.texcoords.left) * fx;
+            const f32 v = top.texcoords.top + (top.texcoords.bottom - top.texcoords.top) * fy;
+            const u32 sx = std::min<u32>(static_cast<u32>(std::max(u, 0.0f) * source.width),
+                                         static_cast<u32>(source.width) - 1);
+            const u32 sy = std::min<u32>(static_cast<u32>(std::max(v, 0.0f) * source.height),
+                                         static_cast<u32>(source.height) - 1);
+            [blit copyFromTexture:source
+                             sourceSlice:0
+                             sourceLevel:0
+                            sourceOrigin:MTLOriginMake(sx, sy, 0)
+                              sourceSize:MTLSizeMake(1, 1, 1)
+                                toBuffer:buffer
+                       destinationOffset:(count + index) * 4
+                  destinationBytesPerRow:4
+                destinationBytesPerImage:4];
+            index++;
+        }
+    }
+    [blit endEncoding];
+    const std::shared_ptr<std::atomic<int>> strikes = fg_black_strikes;
+    [scheduler.CommandBuffer() addCompletedHandler:^(id<MTLCommandBuffer> done) {
+      if (done.status != MTLCommandBufferStatusCompleted) {
+          return;
+      }
+      const auto* bytes = static_cast<const u8*>(buffer.contents);
+      int picture_max = 0;
+      int source_max = 0;
+      for (u32 i = 0; i < count; i++) {
+          // Color channels only (the fourth byte is alpha in both orders)
+          for (u32 c = 0; c < 3; c++) {
+              picture_max = std::max<int>(picture_max, bytes[i * 4 + c]);
+              source_max = std::max<int>(source_max, bytes[(count + i) * 4 + c]);
+          }
+      }
+      if (picture_max < 8 && source_max > 32) {
+          strikes->fetch_add(1, std::memory_order_relaxed);
+      } else {
+          strikes->store(0, std::memory_order_relaxed);
+      }
+    }];
+}
+
 void RendererMetal::RenderGenerated(CAMetalLayer* target,
                                     const Layout::FramebufferLayout& layout) {
     // The frames go to the screen from the callbacks of the interpolation, in order. While the
@@ -2315,8 +2442,7 @@ void RendererMetal::RenderGenerated(CAMetalLayer* target,
     const double arrived = CACurrentMediaTime();
     fg_last_generated = std::chrono::steady_clock::now();
 
-    fg_color_index = (fg_color_index + 1) % FG_COLORS;
-    id<MTLTexture> current = fg_color[fg_color_index];
+    id<MTLTexture> current = NextFrameGenerationColor();
     id<MTLTexture> current_luma = (__bridge id<MTLTexture>)g_fg_hooks.texture(fg_cur, 0);
     id<MTLTexture> current_chroma = (__bridge id<MTLTexture>)g_fg_hooks.texture(fg_cur, 1);
     if (current == nil || current_luma == nil || current_chroma == nil) {
@@ -2341,6 +2467,7 @@ void RendererMetal::RenderGenerated(CAMetalLayer* target,
     id<MTLRenderCommandEncoder> encoder = scheduler.BeginRendering(desc);
     DrawScreens(encoder, layout);
     scheduler.EndEncoding();
+    ProbeFrameGenerationPicture(current);
 #if AZAHAR_HAS_METALFX
     upscale_pass = UpscalePass::Off;
 #endif
@@ -2900,8 +3027,7 @@ bool RendererMetal::RenderPacedPlain(const Layout::FramebufferLayout& layout) {
         return true;
     }
     fg_prev = -1;
-    fg_color_index = (fg_color_index + 1) % FG_COLORS;
-    id<MTLTexture> current = fg_color[fg_color_index];
+    id<MTLTexture> current = NextFrameGenerationColor();
     if (current == nil) {
         return false;
     }

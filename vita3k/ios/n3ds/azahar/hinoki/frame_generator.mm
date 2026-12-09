@@ -17,6 +17,7 @@
 #import <Metal/Metal.h>
 #import <VideoToolbox/VideoToolbox.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <vector>
@@ -163,6 +164,36 @@ void* Texture(u32 slot, u32 plane) {
     return (__bridge void*)(plane == 0 ? g_slots[slot].luma : g_slots[slot].chroma);
 }
 
+/// Brightest of a few spots of the luma plane (video range: 16 is black).
+int BrightestLuma(CVPixelBufferRef buffer) {
+    if (buffer == nullptr ||
+        CVPixelBufferLockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        return -1;
+    }
+    const auto* base = static_cast<const u8*>(CVPixelBufferGetBaseAddressOfPlane(buffer, 0));
+    const size_t width = CVPixelBufferGetWidthOfPlane(buffer, 0);
+    const size_t height = CVPixelBufferGetHeightOfPlane(buffer, 0);
+    const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0);
+    int brightest = -1;
+    if (base != nullptr && width > 0 && height > 0) {
+        for (const size_t fy : {3, 5, 7}) {
+            for (const size_t fx : {3, 5, 7}) {
+                const size_t x = width * fx / 10;
+                const size_t y = height * fy / 10;
+                brightest = std::max<int>(brightest, base[y * stride + x]);
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(buffer, kCVPixelBufferLock_ReadOnly);
+    return brightest;
+}
+
+bool MadeFrameIsBlack(CVPixelBufferRef made, CVPixelBufferRef source) {
+    const int made_luma = BrightestLuma(made);
+    const int source_luma = BrightestLuma(source);
+    return made_luma >= 0 && source_luma >= 0 && made_luma <= 20 && source_luma >= 48;
+}
+
 bool Interpolate(u32 previous, u32 current, u32 destination, std::function<void(bool)> done) {
     if (@available(iOS 26.0, *)) {
         VTFrameProcessor* processor = g_processor;
@@ -193,6 +224,8 @@ bool Interpolate(u32 previous, u32 current, u32 destination, std::function<void(
             return false;
         }
         auto callback = std::make_shared<std::function<void(bool)>>(std::move(done));
+        CVPixelBufferRef made_buffer = g_slots[destination].buffer;
+        CVPixelBufferRef source_buffer = g_slots[current].buffer;
         [processor processWithParameters:parameters
                        completionHandler:^(id<VTFrameProcessorParameters>, NSError* error) {
                          if (error != nil) {
@@ -201,8 +234,23 @@ bool Interpolate(u32 previous, u32 current, u32 destination, std::function<void(
                                  LOG_WARNING(Render, "Frame generation: a frame failed ({}): {}",
                                              failures, [error.localizedDescription UTF8String]);
                              }
+                             (*callback)(false);
+                             return;
                          }
-                         (*callback)(error == nil);
+                         // A made frame that came out black while the game's frame isn't is not
+                         // shown (it would flash black between the real frames); a run of them
+                         // turns frame generation off like any other failure
+                         if (MadeFrameIsBlack(made_buffer, source_buffer)) {
+                             const int failures = ++g_failures;
+                             if (failures <= 3 || failures % 600 == 0) {
+                                 LOG_WARNING(Render, "Frame generation: a made frame came out "
+                                                     "black ({}), not shown",
+                                             failures);
+                             }
+                             (*callback)(false);
+                             return;
+                         }
+                         (*callback)(true);
                        }];
         return true;
     }

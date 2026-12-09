@@ -2649,6 +2649,7 @@ final class N3DSGameViewController: UIViewController {
                       choices: Self.gameSpeeds.map(Self.speedName), selectedChoice: Self.gameSpeeds.firstIndex(of: speedPercent) ?? -1,
                       choose: { [weak self] index in self?.setSpeed(Self.gameSpeeds[index]) }) {},
             ]
+            items += performanceItems()
         }
         items += [
             .init(symbol: "a.circle.fill", title: L("Hold A"), active: holdA, section: .controls, value: holdA ? L("On") : L("Off"), keepsOpen: true) { [weak self] in
@@ -2710,6 +2711,64 @@ final class N3DSGameViewController: UIViewController {
             .init(symbol: "xmark.circle.fill", title: L("Quit game"), destructive: true, section: .game) { [weak self] in self?.quit() },
         ]
         return items
+    }
+
+    /// Muted from the quick menu for this session (the volume setting stays as it is)
+    private var muted = false
+
+    /// The quick menu's picture and sound settings, applied to the running game at once, the same ones as
+    /// in Settings › Nintendo 3DS (frame generation and MetalFX need the Metal renderer the game started with)
+    private func performanceItems() -> [GameQuickMenuView.Item] {
+        let metal = N3DSSettings.effective("graphics_api") == "3"
+        let metalOnly = L("Metal renderer only")
+        let frameGen = Int(N3DSSettings.value("frame_generation")) ?? 0
+        let frameGenNames = [L("Off"), L("Games below 40 FPS"),
+                             UIScreen.main.maximumFramesPerSecond >= 100 ? L("Every game") : L("Every game below 60 FPS")]
+        let canFrameGen = metal && N3DSFeatures.frameGeneration
+        let metalFX = N3DSSettings.value("metalfx_upscale") == "1"
+        let resolution = Int(N3DSSettings.effective("resolution_factor")) ?? 2
+        let resolutions = Array(1...5)
+        let filter = Int(N3DSSettings.effective("texture_filter")) ?? 0
+        let filters = ["None", "Anime4K", "Bicubic", "ScaleForce", "xBRZ", "MMPX"].map { L($0) }
+        let showsPerf = !fpsLabel.isHidden
+        return [
+            .init(symbol: "gauge.with.dots.needle.67percent", title: L("Performance"), active: showsPerf, section: .performance,
+                  value: showsPerf ? L("On") : L("Off"), keepsOpen: true) { [weak self] in
+                guard let self else { return }
+                fpsLabel.isHidden.toggle()
+                UserDefaults.standard.set(!fpsLabel.isHidden, forKey: "v3k.hud.enabled")
+            },
+            .init(symbol: "square.stack.3d.forward.dottedline.fill", title: L("Frame generation"), active: canFrameGen && frameGen != 0,
+                  enabled: canFrameGen, section: .performance,
+                  value: canFrameGen ? frameGenNames[min(max(frameGen, 0), 2)] : (metal ? L("Needs iOS 26") : metalOnly),
+                  choices: canFrameGen ? frameGenNames : [], selectedChoice: frameGen,
+                  choose: { index in N3DSSettings.set("frame_generation", String(index)) }) {},
+            .init(symbol: "sparkles.rectangle.stack.fill", title: L("MetalFX upscaling"), active: metal && metalFX, enabled: metal,
+                  section: .performance, value: metal ? (metalFX ? L("On") : L("Off")) : metalOnly, keepsOpen: true) {
+                N3DSSettings.set("metalfx_upscale", metalFX ? "0" : "1")
+            },
+            .init(symbol: "square.resize.up", title: L("Internal resolution"), active: resolution != 2, section: .performance,
+                  value: "\(resolution)×", choices: resolutions.map(N3DSResolution.label),
+                  selectedChoice: resolutions.firstIndex(of: resolution) ?? -1,
+                  choose: { [weak self] index in self?.setForThisGame("resolution_factor", String(resolutions[index])) }) {},
+            .init(symbol: "camera.filters", title: L("Texture filter"), active: filter != 0, section: .performance,
+                  value: filters[min(max(filter, 0), filters.count - 1)], choices: filters, selectedChoice: filter,
+                  choose: { [weak self] index in self?.setForThisGame("texture_filter", String(index)) }) {},
+            .init(symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill", title: muted ? L("Unmute") : L("Mute"), active: muted,
+                  section: .tools, value: muted ? L("Muted") : nil, keepsOpen: true) { [weak self] in
+                guard let self else { return }
+                muted.toggle()
+                v3k_n3ds_apply_setting("volume", muted ? "0" : N3DSSettings.value("volume"))
+            },
+        ]
+    }
+
+    /// A setting picked in the quick menu for the game being played: kept as this game's own (Game
+    /// settings on its page) and applied to the running game at once
+    private func setForThisGame(_ key: String, _ value: String) {
+        v3k_n3ds_set_game_setting(app.titleId, key, value)
+        N3DSSettings.currentGame = app.titleId // reloads the game's own settings
+        v3k_n3ds_apply_setting(key, value)
     }
 
     /// Screen size over the running game: each slider move lays the screens out again at once
