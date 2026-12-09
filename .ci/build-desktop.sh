@@ -33,7 +33,7 @@ require_arg "$CONFIG" "config"
 
 cmake --preset "$PRESET"
 download_qt_translations "build/$PRESET/qt_translations"
-cmake --build "build/$PRESET" --config "$CONFIG"
+cmake --build "build/$PRESET" --config "$CONFIG" -- -k 0
 
 if [[ "$RUN_TESTS" == "true" ]]; then
     ctest --test-dir "build/$PRESET" --build-config "$CONFIG" --output-on-failure
