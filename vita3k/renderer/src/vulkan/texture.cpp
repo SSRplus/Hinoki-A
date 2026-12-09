@@ -164,6 +164,14 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
         else
             context.curr_frag_ublock.base_block.surface_mask &= ~bit;
     }
+    if (!is_vertex) {
+        // the shader rebuilds the 32-bit words of a surface read through a raw-bits carrier
+        const uint32_t bit = 1U << index;
+        if (lookup_result.has_value() && lookup_result->is_raw_bits)
+            context.curr_frag_ublock.base_block.raw_cast_mask |= bit;
+        else
+            context.curr_frag_ublock.base_block.raw_cast_mask &= ~bit;
+    }
 
     if (lookup_result.has_value()) {
         // get the sampler now

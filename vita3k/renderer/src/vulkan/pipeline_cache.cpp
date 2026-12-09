@@ -763,6 +763,13 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
     if (split_stores)
         hash[7] ^= hints.vertex_store_pass ? 0x5E : 0x4E;
 
+    // A one-channel color surface (A8, F16_G...) stores a component other than the first one, so the same
+    // fragment program is a different shader there. From Vita3K-Plus (nckstwrt)
+    const int one_channel_source = is_vertex ? -1 : gxm::one_channel_source_component(hints.color_format);
+    const bool channel_variant = one_channel_source > 0;
+    if (channel_variant)
+        hash[9] ^= static_cast<uint8_t>(0xC0 + one_channel_source);
+
     const vk::SpecializationInfo *spec_info = nullptr;
     if (!is_vertex && !masked_fetch && state.features.should_use_shader_interlock() && program->is_frag_color_used()) {
         // if the specialization constant is used in the shader
@@ -792,7 +799,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
 
     const bool listed = manifest_lists(state, shaders_mutex, program_hash);
 
-    if (*shader_module == shader_compiling && !masked_fetch && !split_stores && listed) {
+    if (*shader_module == shader_compiling && !masked_fetch && !split_stores && !channel_variant && listed) {
         precompile_shader(hash, false);
     }
 
@@ -817,6 +824,8 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
     std::string version = masked_fetch ? shader_version + "-masked-fetch1" : shader_version;
     if (split_stores)
         version += hints.vertex_store_pass ? "-vstore" : "-vnostore";
+    if (channel_variant)
+        version += fmt::format("-c{}", one_channel_source);
     shader::usse::SpirvCode source = load_spirv_shader(*program, features, true, hints, maskupdate, state.shaders_path, state.shaders_log_path, version, listed);
 
     vk::ShaderModuleCreateInfo shader_info{
@@ -825,7 +834,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
     };
 
     *shader_module = state.device.createShaderModule(shader_info);
-    if (!masked_fetch && !split_stores) {
+    if (!masked_fetch && !split_stores && !channel_variant) {
         std::lock_guard<std::mutex> guard(shaders_mutex);
         // Save shader cache hashes
         // vertex and fragment shaders are not linked together so no need to associate them

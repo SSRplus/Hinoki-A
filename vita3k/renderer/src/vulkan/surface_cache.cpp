@@ -703,6 +703,19 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
     if (std::max(bytes_per_pixel_requested, bytes_per_pixel_in_store) % std::min(bytes_per_pixel_requested, bytes_per_pixel_in_store) != 0)
         return rejected("pixel sizes do not divide");
 
+    // A same-size read as a different format is a reinterpretation: the game wants the store's bytes. Those
+    // cannot survive a float image: any 32-bit word whose exponent field is all ones is a NaN and the sampler
+    // may canonicalise it (God Eater 2 packs data into its 64-bit F16/F32F32 targets). For these stores the
+    // bytes are handed to the shader as four 16-bit halves in a R16G16B16A16_UNORM image and the shader
+    // rebuilds the words (see do_fetch_texture). From Vita3K-Plus (nckstwrt)
+    const bool store_is_f16_format = info.format == SCE_GXM_COLOR_BASE_FORMAT_F16
+        || info.format == SCE_GXM_COLOR_BASE_FORMAT_F16F16
+        || info.format == SCE_GXM_COLOR_BASE_FORMAT_F16F16F16F16;
+    const bool store_is_f32f32 = info.format == SCE_GXM_COLOR_BASE_FORMAT_F32F32;
+    const bool raw_bits_cast = !is_srgb && bytes_per_pixel_requested == bytes_per_pixel_in_store
+        && bytes_per_pixel_in_store == 8 && (store_is_f16_format || store_is_f32f32)
+        && (vk_format != info.texture.format || store_is_f32f32);
+
     // Where the texture starts inside the surface. The byte offset maps to a pixel differently for
     // each layout: rows for linear surfaces, 32x32 tiles for tiled ones, a Morton (Z) order for
     // swizzled ones. Only the linear formula was used, so a texture taken from the middle of a tiled
@@ -789,7 +802,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         return { info.mip_view, info.texture.layout, info.texture.format, true };
     };
 
-    if (state.features.use_texture_viewport && base_format == info.format) {
+    if (state.features.use_texture_viewport && base_format == info.format && !raw_bits_cast) {
         // use a texture viewport
         *texture_viewport = {
             .ratio = {
@@ -805,7 +818,7 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
         return result;
     }
 
-    if (is_same_image || (start_sourced_line != 0) || (start_x != 0) || (info.width != width) || (info.height != height) || (info.format != base_format)) {
+    if (is_same_image || (start_sourced_line != 0) || (start_x != 0) || (info.width != width) || (info.height != height) || (info.format != base_format) || raw_bits_cast) {
         const uint64_t scene_timestamp = reinterpret_cast<VKContext *>(state.context)->scene_timestamp;
 
         std::vector<CastedTexture> &casted_vec = info.casted_textures;
@@ -823,7 +836,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                         (casted->mip_view && !base_level_only) ? casted->mip_view : casted->texture.view,
                         casted->texture.layout,
                         casted->texture.format,
-                        (casted->mip_view != nullptr) && !base_level_only
+                        (casted->mip_view != nullptr) && !base_level_only,
+                        raw_bits_cast
                     };
                 }
 
@@ -900,6 +914,12 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 ? force_unsigned_reinterpret_format(vk_format)
                 : vk_format;
 
+            if (raw_bits_cast) {
+                // carry the bytes in a NaN-free format; the shader rebuilds the words after sampling
+                casted->texture.format = vk::Format::eR16G16B16A16Unorm;
+                LOG_INFO_ONCE("[RAWCAST] 64-bit {} store read for its bytes: carried through a UNORM image so NaN words survive", store_is_f32f32 ? "F32F32" : "F16");
+            }
+
             // find the swizzle we need to apply
             const std::uint8_t components_in_store = vk::componentCount(info.texture.format);
             const std::uint8_t components_requested = vk::componentCount(vk_format);
@@ -911,7 +931,13 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             else
                 resulting_swizzle = swizzle;
 
-            casted->mip_levels = get_surface_mip_levels(vk_format, casted->texture.width, casted->texture.height);
+            // The carrier holds the store's four 16-bit halves, not colour channels: the guest texture's swizzle
+            // describes the REINTERPRETED result, so applying it would destroy halves 2 and 3
+            if (raw_bits_cast)
+                resulting_swizzle = vk::ComponentMapping{};
+
+            // raw halves must never be averaged into mip levels
+            casted->mip_levels = raw_bits_cast ? 1 : get_surface_mip_levels(vk_format, casted->texture.width, casted->texture.height);
             casted->texture.init_image(vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc, resulting_swizzle, vk::ImageCreateFlags(), nullptr, casted->mip_levels);
             casted->texture.transition_to(cmd_buffer, vkutil::ImageLayout::TransferDst);
             if (casted->mip_levels > 1) {
@@ -955,7 +981,41 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
                 .dstSubresource = vkutil::color_subresource_layer,
                 .dstOffsets = std::array<vk::Offset3D, 2>{ vk::Offset3D{ 0, 0, 0 }, vk::Offset3D{ dst_w, dst_h, 1 } }
             };
-            cmd_buffer.blitImage(info.texture.image, vk::ImageLayout::eGeneral, casted->texture.image, vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eLinear);
+            // A cast to a DIFFERENT format of the same texel size is a reinterpretation: the game wants the
+            // bytes, not the values. vkCmdBlitImage converts between formats, so it silently rewrites them
+            // (a 16-bit float store read as 32-bit floats came out as garbage lighting and colours).
+            // Copy the texels as they are when the sizes allow it. Formats that differ only by gamma keep
+            // the blit (the converted values are what a gamma read of the surface means here).
+            const auto without_gamma = [](vk::Format f) {
+                return f == vk::Format::eR8G8B8A8Srgb ? vk::Format::eR8G8B8A8Unorm
+                    : f == vk::Format::eB8G8R8A8Srgb  ? vk::Format::eB8G8R8A8Unorm
+                                                      : f;
+            };
+            const bool is_reinterpretation = without_gamma(info.texture.format) != without_gamma(casted->texture.format);
+            const bool size_compatible = vk::blockSize(info.texture.format) == vk::blockSize(casted->texture.format);
+            const bool extents_match = (src_w == dst_w) && (src_h == dst_h);
+            const bool bit_copy = is_reinterpretation && size_compatible && extents_match;
+
+            if (bit_copy) {
+                const vk::ImageCopy image_copy{
+                    .srcSubresource = vkutil::color_subresource_layer,
+                    .srcOffset = src_start,
+                    .dstSubresource = vkutil::color_subresource_layer,
+                    .dstOffset = vk::Offset3D{ 0, 0, 0 },
+                    .extent = vk::Extent3D{ static_cast<uint32_t>(src_w), static_cast<uint32_t>(src_h), 1 }
+                };
+                cmd_buffer.copyImage(info.texture.image, vk::ImageLayout::eGeneral, casted->texture.image, vk::ImageLayout::eTransferDstOptimal, image_copy);
+                LOG_INFO_ONCE("Reinterpreting a surface as a different format of the same size: copying its bytes untouched ({} -> {})",
+                    vk::to_string(info.texture.format), vk::to_string(casted->texture.format));
+            } else {
+                // filtering between texels of packed data would blend unrelated bit patterns, so a
+                // reinterpretation that has to rescale at least picks whole texels
+                const vk::Filter filter = (is_reinterpretation && size_compatible) ? vk::Filter::eNearest : vk::Filter::eLinear;
+                if (is_reinterpretation && size_compatible)
+                    LOG_WARN_ONCE("Reinterpreting a surface as a different format while rescaling it ({}x{} -> {}x{}): the bytes cannot be preserved through the resize",
+                        src_w, src_h, dst_w, dst_h);
+                cmd_buffer.blitImage(info.texture.image, vk::ImageLayout::eGeneral, casted->texture.image, vk::ImageLayout::eTransferDstOptimal, blit, filter);
+            }
         } else {
             LOG_INFO_ONCE("Game is doing typeless copies");
             // We must use a transition buffer
@@ -1015,7 +1075,8 @@ std::optional<TextureLookupResult> VKSurfaceCache::retrieve_color_surface_as_tex
             (casted->mip_view && !base_level_only) ? casted->mip_view : casted->texture.view,
             casted->texture.layout,
             casted->texture.format,
-            (casted->mip_view != nullptr) && !base_level_only
+            (casted->mip_view != nullptr) && !base_level_only,
+            raw_bits_cast
         };
     } else {
         // the renderpass external dependencies should take care of the barrier
