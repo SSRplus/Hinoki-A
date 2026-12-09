@@ -1422,11 +1422,11 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
 
     const bool frag_has_no_output = static_cast<bool>(gxm_fragment_shader->program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED);
     if (maskupdate) {
-        // The mask pass has only the mask attachment, and the update writes all of it
-        blend_attachments[0] = vk::PipelineColorBlendAttachmentState{
+        static const vk::PipelineColorBlendAttachmentState blending{
             .blendEnable = VK_FALSE,
             .colorWriteMask = vk::ColorComponentFlagBits::eR | vk::ColorComponentFlagBits::eG | vk::ColorComponentFlagBits::eB | vk::ColorComponentFlagBits::eA
         };
+        color_blending.setAttachments(blending);
     } else if (is_fragment_disabled || frag_has_no_output || use_shader_interlock || record.skip_color_output) {
         // (or nothing can observe the color: the fragment shader can be skipped, upstream 141dce00)
         // The write mask must be empty as the lack of a fragment shader results in undefined values
