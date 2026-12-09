@@ -76,6 +76,8 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size);
 bool is_protecting(MemState &state, Address addr, MemPerm *perm = nullptr);
 bool is_valid_addr(const MemState &state, Address addr);
 bool is_valid_addr_range(const MemState &state, Address start, Address end);
+// Whether size bytes from start are all allocated (from Vita3K-nx)
+bool is_valid_addr_range_size(const MemState &state, Address start, uint64_t size);
 bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
 #if defined(VITA3K_PLATFORM_IOS)
 // A bad access by JIT code with fastmem (Dynarmic's fault handler asks first): what to do with it
