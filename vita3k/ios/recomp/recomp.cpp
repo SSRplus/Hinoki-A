@@ -20,7 +20,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -121,14 +120,6 @@ void link_tree(const stdfs::path &src, const stdfs::path &dst) {
             make_link(it->path(), out);
         }
     }
-}
-
-std::string read_text(const stdfs::path &path) {
-    std::ifstream in(path);
-    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' '))
-        text.pop_back();
-    return text;
 }
 
 // The game's folder as the recompiled build reads it (RECOMP_FS): fs/app0 is the game as Hinoki installed
