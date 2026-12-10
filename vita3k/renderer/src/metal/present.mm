@@ -384,7 +384,7 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
             presentation::counters().skipped.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        id<MTLTexture> &screen = presenter.screens[presenter.next_screen];
+        __strong id<MTLTexture> &screen = presenter.screens[presenter.next_screen];
         presenter.next_screen = (presenter.next_screen + 1) % Presenter::screen_count;
         if (!screen || screen.width != static_cast<NSUInteger>(drawable_w) || screen.height != static_cast<NSUInteger>(drawable_h)) {
             MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:presenter.layer.pixelFormat
