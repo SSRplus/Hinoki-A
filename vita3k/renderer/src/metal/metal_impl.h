@@ -41,11 +41,16 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <overlay/controls.h>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #import <dispatch/dispatch.h>
+
+namespace overlay {
+class display_manager;
+}
 
 // The frame generation switches, shared with the Vulkan renderer (renderer/vulkan/frame_generation.h,
 // declared here to keep its Vulkan headers out)
@@ -189,6 +194,11 @@ public:
     void cleanup();
     // the surface with another format (sRGB or not, same texel size) and swizzle
     id<MTLTexture> view_of(ColorSurface &surface, MTLPixelFormat format, const vk::ComponentMapping &swizzle);
+
+private:
+    // Screenshots can select a surface from outside the render thread.
+    std::mutex color_mutex;
+    std::mutex view_mutex;
 };
 
 // ---------------------------------------------------------------- pipelines (pipeline.mm)
@@ -327,6 +337,18 @@ struct Presenter {
     id<MTLRenderPipelineState> pipeline_rgba = nil;
     id<MTLSamplerState> nearest = nil;
     id<MTLSamplerState> linear = nil;
+    id<MTLRenderPipelineState> overlay_pipeline = nil;
+    id<MTLTexture> overlay_empty_image = nil;
+    id<MTLTexture> overlay_empty_font = nil;
+    overlay::resource_config overlay_resources;
+    bool overlay_resources_loaded = false;
+    struct OverlayImage {
+        id<MTLTexture> texture = nil;
+        const uint8_t *pixels = nullptr;
+        uint64_t frame = 0;
+    };
+    std::unordered_map<const overlay::image_info_base *, OverlayImage> overlay_images;
+    std::unordered_map<const overlay::font *, id<MTLTexture>> overlay_fonts;
 
     // The completion semaphore bounds the number of uploads still read by the GPU.
     static constexpr size_t max_in_flight = 3;
@@ -342,10 +364,17 @@ struct Presenter {
     // frame generation (made the first time it is on)
     std::unique_ptr<MetalFrameGenerator> frame_gen;
     std::chrono::steady_clock::time_point last_source_time{};
+    std::chrono::steady_clock::time_point last_present{};
+    bool drew_overlay = false;
+    bool needs_redraw = true;
 
     bool init(MetalStateImpl &impl);
     void cleanup();
 };
+
+bool init_overlay_pipeline(MetalStateImpl &impl, MTLPixelFormat format);
+void draw_overlays(MetalStateImpl &impl, id<MTLRenderCommandEncoder> encoder,
+    overlay::display_manager &manager, const DisplayState &display);
 
 struct MetalStateImpl;
 // render_frame: the game's frame to the screen

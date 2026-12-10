@@ -413,7 +413,7 @@ static const char *with_working_directory(const char *path, std::string &storage
 // warnings in one 1.6-minute log)
 static bool is_existence_probe(const char *export_name) {
     // save slots a game looks for (Borderlands 2 checks 49 at boot): missing is the normal answer
-    return export_name && (std::strcmp(export_name, "sceAppUtilSaveDataSlotGetParam") == 0 || std::strcmp(export_name, "sceAppUtilSaveDataSlotSearch") == 0);
+    return export_name && (std::strcmp(export_name, "sceAppUtilSaveDataSlotGetParam") == 0 || std::strcmp(export_name, "sceAppUtilSaveDataSlotSearch") == 0 || std::strcmp(export_name, "sceSaveDataDialogInit") == 0 || std::strcmp(export_name, "sceSaveDataDialogContinue") == 0);
 }
 
 // Only installed games' folders (ux0/app/<title ID>) can hold files Hinoki compressed: other opens and

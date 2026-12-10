@@ -198,9 +198,10 @@ bool write_packed(File &file, uint32_t kind, const Packed &packed) {
 // With surface sync off, the picture on screen exists only on the GPU. A loaded game shows its last
 // buffer again until it draws a new one (a menu that doesn't redraw, the first moments after a load),
 // and the screen would then read the empty memory under it: black. The picture is written into the
-// buffer it was shown from, so the memory holds it. (Surface sync on keeps the memory current already.)
+// buffer it was shown from, so the memory holds it. Metal surfaces also stay GPU-side when the
+// surface-sync option is on.
 void write_back_shown_frame(EmuEnvState &emuenv) {
-    if (!emuenv.renderer || !emuenv.renderer->disable_surface_sync)
+    if (!emuenv.renderer || (!emuenv.renderer->disable_surface_sync && emuenv.renderer->current_backend != renderer::Backend::Metal))
         return;
     DisplayFrameInfo info;
     {
@@ -219,18 +220,19 @@ void write_back_shown_frame(EmuEnvState &emuenv) {
     // The picture is as large as the game's resolution times the upscaling: back to the game's own size
     const uint32_t native_w = static_cast<uint32_t>(info.image_size.x);
     const uint32_t native_h = static_cast<uint32_t>(info.image_size.y);
-    const uint64_t bytes = uint64_t(info.pitch) * native_h * 4;
-    if (!is_valid_addr_range(emuenv.mem, info.base.address(), static_cast<Address>(info.base.address() + bytes)))
+    const uint64_t end = uint64_t(info.base.address()) + (uint64_t(info.pitch) * (native_h - 1) + native_w) * sizeof(uint32_t) - 1;
+    if (end > UINT32_MAX || !is_valid_addr_range(emuenv.mem, info.base.address(), static_cast<Address>(end)))
         return;
-    std::vector<uint32_t> buffer(static_cast<size_t>(info.pitch) * native_h, 0);
+    std::vector<uint32_t> row(native_w);
     for (uint32_t y = 0; y < native_h; y++) {
         const uint32_t source_y = std::min<uint32_t>(height - 1, static_cast<uint32_t>(uint64_t(y) * height / native_h));
         for (uint32_t x = 0; x < native_w; x++) {
             const uint32_t source_x = std::min<uint32_t>(width - 1, static_cast<uint32_t>(uint64_t(x) * width / native_w));
-            buffer[static_cast<size_t>(y) * info.pitch + x] = shown[static_cast<size_t>(source_y) * width + source_x];
+            row[x] = shown[static_cast<size_t>(source_y) * width + source_x];
         }
+        const auto address = static_cast<Address>(uint64_t(info.base.address()) + uint64_t(y) * info.pitch * sizeof(uint32_t));
+        mem_snapshot::write_range(emuenv.mem, address, native_w * sizeof(uint32_t), reinterpret_cast<const uint8_t *>(row.data()));
     }
-    mem_snapshot::write_range(emuenv.mem, info.base.address(), static_cast<uint32_t>(bytes), reinterpret_cast<const uint8_t *>(buffer.data()));
     LOG_INFO("Save state: the shown picture ({}x{}) was written back to memory", native_w, native_h);
 }
 
@@ -703,6 +705,14 @@ Result restore(EmuEnvState &emuenv, const fs::path &path) {
     }
     emuenv.main_thread_id = main_thread_id;
 
+    {
+        const std::lock_guard lock(emuenv.display.display_info_mutex);
+        if (emuenv.display.next_rendered_frame.base) {
+            emuenv.display.frame_ready_at = Clock::now();
+            emuenv.renderer->should_display = true;
+        }
+    }
+    emuenv.renderer->command_buffer_queue.wake();
     start_sync_thread(emuenv);
     kernel.set_snapshot_hold(false, false);
     kernel.snapshot_active = false;

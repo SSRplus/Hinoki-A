@@ -168,6 +168,7 @@ bool MetalState::create(const Config &config) {
     impl->presenter.layer = metal_layer;
     if (!impl->presenter.init(*impl))
         return false;
+    init_overlay_font_dirs();
 
     // what an unset texture unit reads
     {
@@ -270,6 +271,7 @@ void MetalState::apply_screen_filter(const std::string_view &filter) {
     impl->presenter.filter = std::string(filter);
     impl->presenter.metalfx_failed = false;
     impl->presenter.scalers = {};
+    impl->presenter.needs_redraw = true;
     LOG_INFO("Metal renderer screen filter: {}", filter.empty() ? "Bilinear" : std::string(filter));
 }
 
