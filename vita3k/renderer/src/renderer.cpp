@@ -30,6 +30,9 @@
 #include <renderer/gl/state.h>
 #include <renderer/gl/types.h>
 #include <renderer/vulkan/functions.h>
+#if defined(VITA3K_HAS_METAL)
+#include <renderer/metal/functions.h>
+#endif
 
 #include <gxm/functions.h>
 #include <util/log.h>
@@ -334,6 +337,12 @@ void destroy_render_target_during_shutdown(State &state, std::unique_ptr<RenderT
     case Backend::Vulkan:
         vulkan::destroy(dynamic_cast<vulkan::VKState &>(state), rt);
         break;
+
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::destroy(dynamic_cast<metal::MetalState &>(state), rt);
+        break;
+#endif
     }
 
     rt.reset();

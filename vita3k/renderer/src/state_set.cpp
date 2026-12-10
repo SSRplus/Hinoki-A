@@ -26,6 +26,9 @@
 #include <renderer/gl/types.h>
 
 #include <renderer/vulkan/functions.h>
+#if defined(VITA3K_HAS_METAL)
+#include <renderer/metal/functions.h>
+#endif
 #include <renderer/vulkan/state.h>
 #include <renderer/vulkan/types.h>
 
@@ -69,6 +72,12 @@ COMMAND_SET_STATE(region_clip) {
         vulkan::sync_clipping(*static_cast<vulkan::VKContext *>(render_context));
         break;
 
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::sync_clipping(*static_cast<metal::MetalContext *>(render_context));
+        break;
+#endif
+
     default:
         REPORT_MISSING(renderer.current_backend);
         break;
@@ -94,6 +103,11 @@ COMMAND_SET_STATE(program) {
         case Backend::Vulkan:
             break;
 
+#if defined(VITA3K_HAS_METAL)
+        case Backend::Metal:
+            break;
+#endif
+
         default:
             REPORT_MISSING(renderer.current_backend);
             break;
@@ -107,6 +121,10 @@ COMMAND_SET_STATE(program) {
     if (renderer.current_backend == Backend::Vulkan) {
         vulkan::refresh_pipeline(*reinterpret_cast<vulkan::VKContext *>(render_context));
     }
+#if defined(VITA3K_HAS_METAL)
+    if (renderer.current_backend == Backend::Metal)
+        metal::refresh_pipeline(*static_cast<metal::MetalContext *>(render_context));
+#endif
 }
 
 COMMAND_SET_STATE(uniform_buffer) {
@@ -127,6 +145,12 @@ COMMAND_SET_STATE(uniform_buffer) {
     case Backend::Vulkan:
         vulkan::set_uniform_buffer(*reinterpret_cast<vulkan::VKContext *>(render_context), mem, program, is_vertex, block_num, size, data);
         break;
+
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::set_uniform_buffer(*static_cast<metal::MetalContext *>(render_context), mem, program, is_vertex, block_num, size, data);
+        break;
+#endif
 
     default:
         REPORT_MISSING(renderer.current_backend);
@@ -185,6 +209,12 @@ COMMAND_SET_STATE(viewport) {
             vulkan::sync_viewport_real(*reinterpret_cast<vulkan::VKContext *>(render_context), xOffset, yOffset, zOffset, xScale, yScale, zScale);
             break;
 
+#if defined(VITA3K_HAS_METAL)
+        case Backend::Metal:
+            metal::sync_viewport_real(*static_cast<metal::MetalContext *>(render_context), xOffset, yOffset, zOffset, xScale, yScale, zScale);
+            break;
+#endif
+
         default:
             REPORT_MISSING(renderer.current_backend);
             break;
@@ -206,6 +236,12 @@ COMMAND_SET_STATE(viewport) {
             vulkan::sync_viewport_flat(*reinterpret_cast<vulkan::VKContext *>(render_context));
             break;
 
+#if defined(VITA3K_HAS_METAL)
+        case Backend::Metal:
+            metal::sync_viewport_flat(*static_cast<metal::MetalContext *>(render_context));
+            break;
+#endif
+
         default:
             REPORT_MISSING(renderer.current_backend);
             break;
@@ -224,6 +260,12 @@ COMMAND_SET_STATE(viewport) {
             // We need to sync again state that uses the flip
             vulkan::sync_clipping(*reinterpret_cast<vulkan::VKContext *>(render_context));
             break;
+
+#if defined(VITA3K_HAS_METAL)
+        case Backend::Metal:
+            metal::sync_clipping(*static_cast<metal::MetalContext *>(render_context));
+            break;
+#endif
 
         default:
             REPORT_MISSING(renderer.current_backend);
@@ -252,6 +294,11 @@ COMMAND_SET_STATE(depth_bias) {
             vulkan::sync_depth_bias(*reinterpret_cast<vulkan::VKContext *>(render_context));
         break;
 
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        break;
+#endif
+
     default:
         REPORT_MISSING(renderer.current_backend);
         break;
@@ -278,6 +325,12 @@ COMMAND_SET_STATE(depth_func) {
         vulkan::refresh_pipeline(*reinterpret_cast<vulkan::VKContext *>(render_context));
         break;
 
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::refresh_pipeline(*static_cast<metal::MetalContext *>(render_context));
+        break;
+#endif
+
     default:
         REPORT_MISSING(renderer.current_backend);
         break;
@@ -303,6 +356,12 @@ COMMAND_SET_STATE(depth_write_enable) {
         vulkan::refresh_pipeline(*reinterpret_cast<vulkan::VKContext *>(render_context));
         break;
 
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::refresh_pipeline(*static_cast<metal::MetalContext *>(render_context));
+        break;
+#endif
+
     default:
         REPORT_MISSING(renderer.current_backend);
         break;
@@ -327,6 +386,12 @@ COMMAND_SET_STATE(polygon_mode) {
         vulkan::refresh_pipeline(*reinterpret_cast<vulkan::VKContext *>(render_context));
         break;
 
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::refresh_pipeline(*static_cast<metal::MetalContext *>(render_context));
+        break;
+#endif
+
     default:
         REPORT_MISSING(renderer.current_backend);
         break;
@@ -348,6 +413,11 @@ COMMAND_SET_STATE(point_line_width) {
     case Backend::Vulkan:
         vulkan::sync_point_line_width(*reinterpret_cast<vulkan::VKContext *>(render_context), is_front);
         break;
+
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        break;
+#endif
 
     default:
         REPORT_MISSING(renderer.current_backend);
@@ -390,6 +460,12 @@ COMMAND_SET_STATE(stencil_func) {
         vulkan::sync_stencil_func(dynamic_cast<vulkan::VKContext &>(*render_context), !is_front);
         break;
 
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::refresh_pipeline(*static_cast<metal::MetalContext *>(render_context));
+        break;
+#endif
+
     default:
         REPORT_MISSING(renderer.current_backend);
         break;
@@ -415,6 +491,11 @@ COMMAND_SET_STATE(stencil_ref) {
         vulkan::sync_stencil_func(dynamic_cast<vulkan::VKContext &>(*render_context), !is_front);
         break;
 
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        break;
+#endif
+
     default:
         REPORT_MISSING(renderer.current_backend);
         break;
@@ -436,6 +517,12 @@ COMMAND_SET_STATE(texture) {
         vulkan::sync_texture(*reinterpret_cast<vulkan::VKContext *>(render_context), mem, texture_index, texture,
             config);
         break;
+
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::sync_texture(*static_cast<metal::MetalContext *>(render_context), mem, texture_index, texture, config);
+        break;
+#endif
 
     default:
         REPORT_MISSING(renderer.current_backend);
@@ -460,6 +547,12 @@ COMMAND_SET_STATE(two_sided) {
         vulkan::sync_stencil_func(dynamic_cast<vulkan::VKContext &>(*render_context), true);
         break;
 
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::refresh_pipeline(*static_cast<metal::MetalContext *>(render_context));
+        break;
+#endif
+
     default:
         REPORT_MISSING(renderer.current_backend);
         break;
@@ -478,6 +571,12 @@ COMMAND_SET_STATE(cull_mode) {
     case Backend::Vulkan:
         vulkan::refresh_pipeline(*reinterpret_cast<vulkan::VKContext *>(render_context));
         break;
+
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::refresh_pipeline(*static_cast<metal::MetalContext *>(render_context));
+        break;
+#endif
 
     default:
         REPORT_MISSING(renderer.current_backend);
@@ -509,6 +608,10 @@ COMMAND_SET_STATE(fragment_program_enable) {
     if (renderer.current_backend == Backend::Vulkan) {
         vulkan::refresh_pipeline(*reinterpret_cast<vulkan::VKContext *>(render_context));
     }
+#if defined(VITA3K_HAS_METAL)
+    if (renderer.current_backend == Backend::Metal)
+        metal::refresh_pipeline(*static_cast<metal::MetalContext *>(render_context));
+#endif
 }
 
 COMMAND_SET_STATE(visibility_buffer) {

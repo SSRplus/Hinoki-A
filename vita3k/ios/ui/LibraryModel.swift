@@ -353,6 +353,8 @@ final class LibraryModel: ObservableObject {
             UserDefaults.standard.set(true, forKey: "v3k.hud.enabled")
             settings.performanceOverlay = false
         }
+        // Renderer: Vulkan through MoltenVK, or the native Metal one (global setting, per-game override)
+        setenv("V3K_RENDERER", Renderer.effective(for: app.titleId), 1)
         // Per-game "Precise shader math" (read by the renderer when the game starts)
         setenv("V3K_PRECISE_SHADER_MATH", UserDefaults.standard.bool(forKey: "v3k.preciseMath.\(app.titleId)") ? "1" : "0", 1)
         // Per-game "Vertex realignment" (on unless the player turned it off for this game)
@@ -611,4 +613,23 @@ final class LibraryModel: ObservableObject {
     func setString(_ key: String, _ value: String) {
         _ = v3k_set_setting_string(key, value)
     }
+}
+
+/// Which renderer draws PS Vita games: Vulkan through MoltenVK (the default), or the native Metal
+/// renderer (experimental). Settings › Graphics, and per game in its settings.
+enum Renderer {
+    static let globalKey = "v3k.renderer"
+
+    static func gameKey(_ titleId: String) -> String { "v3k.renderer.\(titleId)" }
+
+    /// "vulkan" or "metal" for this game
+    static func effective(for titleId: String) -> String {
+        let defaults = UserDefaults.standard
+        if let own = defaults.string(forKey: gameKey(titleId)), own == "vulkan" || own == "metal" {
+            return own
+        }
+        return defaults.string(forKey: globalKey) == "metal" ? "metal" : "vulkan"
+    }
+
+    static let note = "Vulkan runs through MoltenVK and supports every feature. Metal draws natively and is experimental: no frame generation or GXM mask yet, and some effects may be missing. Applies from the next game launch."
 }

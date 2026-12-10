@@ -85,6 +85,11 @@ public:
         return nullptr;
     }
 
+    // The CAMetalLayer the Metal renderer draws into (Apple), null if the window has none
+    virtual void *metal_layer() const {
+        return nullptr;
+    }
+
     virtual unsigned int default_fbo() const {
         return 0;
     }

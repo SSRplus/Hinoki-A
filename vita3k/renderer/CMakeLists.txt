@@ -67,6 +67,24 @@ if(APPLE)
 	endif()
 endif()
 
+if(IOS)
+	# The native Metal renderer (renderer/metal): Objective-C++ with ARC, shaders through SPIRV-Cross
+	set(METAL_RENDERER_SOURCES
+		src/metal/buffers.mm
+		src/metal/formats.mm
+		src/metal/pipeline.mm
+		src/metal/present.mm
+		src/metal/renderer.mm
+		src/metal/scene.mm
+		src/metal/surface.mm
+		src/metal/texture.mm
+	)
+	target_sources(renderer PRIVATE ${METAL_RENDERER_SOURCES} src/metal/msl_translate.cpp)
+	set_source_files_properties(${METAL_RENDERER_SOURCES} PROPERTIES COMPILE_FLAGS "-fobjc-arc -ferror-limit=0")
+	target_compile_definitions(renderer PUBLIC VITA3K_HAS_METAL=1)
+	target_link_libraries(renderer PRIVATE spirv-cross-msl)
+endif()
+
 if(X11_FOUND)
 	target_link_libraries(renderer PRIVATE ${X11_LIBRARIES})
 	target_include_directories(renderer PRIVATE ${X11_INCLUDE_DIR})

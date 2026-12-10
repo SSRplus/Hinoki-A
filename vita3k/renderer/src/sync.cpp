@@ -28,6 +28,9 @@
 #include <renderer/gl/functions.h>
 #include <renderer/gl/state.h>
 #include <renderer/vulkan/functions.h>
+#if defined(VITA3K_HAS_METAL)
+#include <renderer/metal/functions.h>
+#endif
 #include <renderer/vulkan/state.h>
 #include <renderer/vulkan/types.h>
 
@@ -91,6 +94,12 @@ COMMAND(handle_set_screen_filter) {
         dynamic_cast<vulkan::VKState &>(renderer).screen_renderer.filter_before_cooling.clear();
         dynamic_cast<vulkan::VKState &>(renderer).screen_renderer.set_filter(*filter);
         break;
+
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        dynamic_cast<metal::MetalState &>(renderer).apply_screen_filter(*filter);
+        break;
+#endif
     }
 }
 

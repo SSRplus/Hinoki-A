@@ -1,0 +1,378 @@
+// Vita3K emulator project
+// Copyright (C) 2026 Vita3K team
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+
+#pragma once
+
+// The Metal side of the Metal renderer (Objective-C++ with ARC only)
+
+#include "metal_prelude.h"
+
+#include <renderer/metal/functions.h>
+#include <renderer/metal/state.h>
+#include <renderer/vulkan/gxm_to_vulkan.h>
+#include <renderer/vulkan/metal_stream_layout.h>
+
+#include <gxm/types.h>
+#include <mem/ptr.h>
+#include <renderer/types.h>
+#include <shader/uniform_block.h>
+#include <util/hash.h>
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#import <dispatch/dispatch.h>
+
+namespace renderer::metal {
+
+// ---------------------------------------------------------------- formats (formats.mm)
+
+// The Metal format matching a Vulkan one (the Vulkan renderer's tables pick the Vulkan format;
+// the matches are MoltenVK's). Invalid when Metal has none.
+MTLPixelFormat to_pixel_format(vk::Format format);
+MTLVertexFormat to_vertex_format(vk::Format format);
+MTLTextureSwizzleChannels to_swizzle(const vk::ComponentMapping &mapping);
+// what a texture with swizzle `texture` reads from a surface written with swizzle `color`
+vk::ComponentMapping color_to_texture_swizzle(const vk::ComponentMapping &color, const vk::ComponentMapping &texture);
+bool is_identity(const vk::ComponentMapping &mapping);
+// bytes per texel of an uncompressed format, 0 for block formats
+uint32_t bytes_per_texel(MTLPixelFormat format);
+bool is_compressed(MTLPixelFormat format);
+bool is_pvrtc(MTLPixelFormat format);
+MTLPixelFormat to_srgb(MTLPixelFormat format);
+MTLPixelFormat to_linear(MTLPixelFormat format);
+MTLCompareFunction to_compare(vk::CompareOp op);
+MTLStencilOperation to_stencil_op(vk::StencilOp op);
+MTLBlendFactor to_blend_factor(vk::BlendFactor factor);
+MTLBlendOperation to_blend_op(vk::BlendOp op);
+MTLSamplerAddressMode to_address_mode(vk::SamplerAddressMode mode);
+
+// ---------------------------------------------------------------- transient memory (buffers.mm)
+
+struct Allocation {
+    __unsafe_unretained id<MTLBuffer> buffer = nil;
+    uint32_t offset = 0;
+    uint8_t *data = nullptr;
+};
+
+// Per-draw data (vertices, indices, uniforms) is copied into a ring buffer shared with the GPU. Each
+// command buffer, once the GPU is done with it, gives back the part of the ring it used (command
+// buffers of one queue finish in order). When the ring is full of work that is not even committed
+// yet, a buffer of its own is made for the data.
+class TransientBuffers {
+public:
+    static constexpr uint64_t RING_SIZE = 96ull << 20;
+
+    void init(id<MTLDevice> device);
+    Allocation allocate(uint32_t size, uint32_t alignment = 16);
+    Allocation upload(const void *data, uint32_t size, uint32_t alignment = 16);
+    // what was allocated so far is used by this command buffer
+    void attach(id<MTLCommandBuffer> command_buffer);
+    void cleanup();
+
+private:
+    id<MTLDevice> device = nil;
+    id<MTLBuffer> ring = nil;
+    // bytes handed out so far, including the end of the ring skipped at each wrap
+    uint64_t head = 0;
+    // head at the last attach
+    uint64_t committed = 0;
+    // head of the last command buffer the GPU finished
+    std::shared_ptr<std::atomic<uint64_t>> done = std::make_shared<std::atomic<uint64_t>>(0);
+    // buffers made when the ring was full
+    std::vector<id<MTLBuffer>> overflow;
+};
+
+// ---------------------------------------------------------------- surfaces (surface.mm)
+
+enum class SurfaceTiling {
+    Linear,
+    Swizzled,
+    Tiled
+};
+
+struct ColorSurface {
+    Address address = 0;
+    uint32_t total_bytes = 0;
+    uint32_t stride_bytes = 0;
+    // size in the texture (resolution multiplier applied) and as the game sees it
+    uint16_t width = 0;
+    uint16_t height = 0;
+    uint16_t original_width = 0;
+    uint16_t original_height = 0;
+    SceGxmColorBaseFormat format = SCE_GXM_COLOR_BASE_FORMAT_U8U8U8U8;
+    SurfaceTiling tiling = SurfaceTiling::Linear;
+    vk::ComponentMapping swizzle{};
+    MTLPixelFormat pixel_format = MTLPixelFormatRGBA8Unorm;
+    id<MTLTexture> texture = nil;
+    // nothing drew into it yet: the first pass clears it
+    bool needs_clear = true;
+    uint64_t last_used_frame = 0;
+    // scene in which it was last drawn to
+    uint64_t written_scene = 0;
+    // views with another format or swizzle (key: format << 32 | swizzle)
+    std::unordered_map<uint64_t, id<MTLTexture>> views;
+    // copies of a part of it, sampled as a texture of another size or position
+    struct Copy {
+        uint32_t x, y, width, height;
+        MTLPixelFormat format;
+        uint64_t key;
+        id<MTLTexture> texture;
+        uint64_t copied_scene = 0;
+    };
+    std::vector<Copy> copies;
+};
+
+struct DepthSurface {
+    id<MTLTexture> texture = nil;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    bool initialized = false;
+    uint64_t last_used_frame = 0;
+};
+
+struct SurfaceLookup {
+    id<MTLTexture> texture = nil;
+};
+
+struct MetalStateImpl;
+
+class SurfaceCache {
+public:
+    MetalStateImpl *impl = nullptr;
+    std::map<Address, std::unique_ptr<ColorSurface>> colors;
+    std::map<Address, DepthSurface> depths;
+
+    // the color surface the scene draws into (created if needed)
+    ColorSurface *retrieve_color_for_framebuffer(const SceGxmColorSurface &surface, uint64_t scene);
+    // a depth/stencil texture for this guest depth buffer
+    DepthSurface *retrieve_depth_for_framebuffer(Address address, uint32_t width, uint32_t height);
+    // a texture the game samples that sits on a color surface; nil if it isn't one
+    id<MTLTexture> retrieve_color_as_texture(const SceGxmTexture &texture, SceGxmColorBaseFormat base_format,
+        id<MTLCommandBuffer> copy_commands, uint64_t scene, id<MTLTexture> current_target);
+    // the frame to show: the surface holding it and the part of it to show
+    id<MTLTexture> retrieve_for_presentation(Address address, uint32_t pitch, uint32_t &width, uint32_t &height, uint32_t &offset_y);
+    void new_frame(uint64_t frame);
+    void cleanup();
+    // the surface with another format (sRGB or not, same texel size) and swizzle
+    id<MTLTexture> view_of(ColorSurface &surface, MTLPixelFormat format, const vk::ComponentMapping &swizzle);
+};
+
+// ---------------------------------------------------------------- pipelines (pipeline.mm)
+
+// Vertex buffer indices of the vertex stage: the game's streams, then the shader's uniforms, then
+// extra bindings of a stream for attributes that lie past its stride (Metal doesn't allow those)
+constexpr uint32_t FIRST_TRANSLATED_BINDING = 18;
+constexpr uint32_t MAX_TRANSLATED_BINDINGS = 12;
+
+struct VertexLayout {
+    MTLVertexDescriptor *descriptor = nil;
+    // how each stream is copied for Metal (alignment, see vulkan::metal_stream_layout)
+    std::array<vulkan::MetalStreamLayout, SCE_GXM_MAX_VERTEX_STREAMS> streams;
+    // streams the attributes read
+    uint32_t used_streams = 0;
+    struct Translated {
+        uint32_t stream;
+        uint32_t delta;
+    };
+    // FIRST_TRANSLATED_BINDING + i: stream, bound delta bytes further
+    std::vector<Translated> translated;
+};
+
+class PipelineCache {
+public:
+    MetalStateImpl *impl = nullptr;
+
+    // nil if it could not be made (its draws are skipped)
+    id<MTLRenderPipelineState> retrieve(MetalContext &context, SceGxmPrimitiveType type, MemState &mem);
+    id<MTLDepthStencilState> retrieve_depth_stencil(const GxmRecordState &record);
+    const VertexLayout &vertex_layout(const SceGxmVertexProgram &program);
+    void cleanup();
+
+private:
+    id<MTLFunction> retrieve_function(const SceGxmProgram &program, const Sha256Hash &hash, bool is_vertex, bool point_size,
+        const shader::Hints &hints);
+
+    std::unordered_map<uint64_t, id<MTLRenderPipelineState>> pipelines;
+    std::unordered_map<uint64_t, bool> failed_pipelines;
+    std::unordered_map<uint64_t, id<MTLDepthStencilState>> depth_stencils;
+    std::unordered_map<uint64_t, id<MTLFunction>> functions;
+    std::unordered_map<uint64_t, bool> failed_functions;
+    std::unordered_map<uint64_t, VertexLayout> vertex_layouts;
+};
+
+// ---------------------------------------------------------------- textures (texture.mm)
+
+struct TextureEntry {
+    id<MTLTexture> texture = nil;
+    uint32_t memory = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint16_t mip_count = 1;
+    bool is_cube = false;
+    // made for the upload under way (configure_texture): written directly, not made again
+    bool fresh = false;
+    MTLPixelFormat format = MTLPixelFormatInvalid;
+    MTLTextureSwizzleChannels swizzle{};
+};
+
+struct MetalTextureCacheImpl {
+    std::array<TextureEntry, TextureCacheSize> textures;
+    std::vector<id<MTLSamplerState>> samplers;
+    TextureEntry *current = nullptr;
+    // RGB8 textures are given an alpha channel here
+    std::vector<uint8_t> scratch;
+};
+
+// ---------------------------------------------------------------- presentation (present.mm)
+
+struct Presenter {
+    CAMetalLayer *layer = nil;
+    // drawing into the screen (its own format) and into RGBA8 textures
+    id<MTLRenderPipelineState> pipeline = nil;
+    id<MTLRenderPipelineState> pipeline_rgba = nil;
+    id<MTLSamplerState> nearest = nil;
+    id<MTLSamplerState> linear = nil;
+    dispatch_semaphore_t frames_in_flight = nil;
+
+    // a frame drawn by render_frame, shown by swap_window
+    id<CAMetalDrawable> drawable = nil;
+    id<MTLCommandBuffer> command_buffer = nil;
+
+    // the game's frame when it is not a surface the GPU drew (read from guest memory)
+    id<MTLTexture> memory_frame = nil;
+
+    std::string filter = "Bilinear";
+    // MetalFX spatial upscaling (the MetalFX screen filter)
+    id<MTLFXSpatialScaler> scaler = nil;
+    id<MTLTexture> scaler_input = nil;
+    id<MTLTexture> scaler_output = nil;
+    uint32_t scaler_in_w = 0, scaler_in_h = 0, scaler_out_w = 0, scaler_out_h = 0;
+    bool metalfx_failed = false;
+
+    bool init(MetalStateImpl &impl);
+    void cleanup();
+};
+
+struct MetalStateImpl;
+// render_frame: the game's frame to the screen
+void present_frame(MetalState &state, DisplayState &display, MemState &mem);
+// the frame being shown, as RGBA8 (screenshots)
+std::vector<uint32_t> dump_picture(MetalState &state, DisplayState &display, uint32_t &width, uint32_t &height);
+
+// ---------------------------------------------------------------- state
+
+struct MetalStateImpl {
+    MetalState &state;
+    id<MTLDevice> device = nil;
+    id<MTLCommandQueue> queue = nil;
+    std::string gpu_name;
+
+    TransientBuffers transient;
+    SurfaceCache surfaces;
+    PipelineCache pipelines;
+    Presenter presenter;
+
+    id<MTLTexture> default_texture = nil;
+    id<MTLSamplerState> default_sampler = nil;
+
+    uint64_t frame = 1;
+    uint64_t scene = 1;
+    bool supports_bc = false;
+    bool support_family_apple7 = false;
+
+    explicit MetalStateImpl(MetalState &state)
+        : state(state) {}
+};
+
+struct MetalRenderTargetImpl {
+    // drawn into when a scene has no color surface (depth-only passes)
+    id<MTLTexture> transient_color = nil;
+    // depth/stencil for scenes whose depth buffer is not kept in guest memory
+    id<MTLTexture> depth = nil;
+    uint32_t base_width = 0;
+    uint32_t base_height = 0;
+};
+
+struct MetalContextImpl {
+    MetalState &state;
+
+    MetalRenderTarget *render_target = nullptr;
+
+    id<MTLCommandBuffer> command_buffer = nil;
+    id<MTLRenderCommandEncoder> encoder = nil;
+    // copies a scene needs before it draws (render targets sampled as textures)
+    id<MTLCommandBuffer> copy_buffer = nil;
+
+    // what the scene draws into
+    id<MTLTexture> color_texture = nil;
+    id<MTLTexture> depth_texture = nil;
+    ColorSurface *color_surface = nullptr;
+    DepthSurface *depth_surface = nullptr;
+    MTLPixelFormat color_format = MTLPixelFormatRGBA8Unorm;
+    uint32_t target_width = 0;
+    uint32_t target_height = 0;
+    bool color_clear = false;
+    double clear_depth = 1.0;
+    uint32_t clear_stencil = 0;
+    bool depth_load = false;
+    bool depth_store = true;
+    bool passes_started = false;
+
+    MTLViewport viewport{ 0, 0, 960, 544, 0, 1 };
+    MTLScissorRect scissor{ 0, 0, 960, 544 };
+
+    // state given to the encoder, to skip what did not change
+    __unsafe_unretained id<MTLRenderPipelineState> bound_pipeline = nil;
+    __unsafe_unretained id<MTLDepthStencilState> bound_depth_stencil = nil;
+    bool refresh_pipeline = true;
+    SceGxmPrimitiveType last_primitive = SCE_GXM_PRIMITIVE_TRIANGLES;
+    id<MTLRenderPipelineState> current_pipeline = nil;
+
+    std::array<id<MTLTexture>, 16> vertex_textures{};
+    std::array<id<MTLSamplerState>, 16> vertex_samplers{};
+    std::array<id<MTLTexture>, 16> fragment_textures{};
+    std::array<id<MTLSamplerState>, 16> fragment_samplers{};
+
+    // the GXM uniform buffers of the current programs, laid out as the shaders read them
+    std::vector<uint8_t> vertex_uniforms;
+    std::vector<uint8_t> fragment_uniforms;
+
+    shader::RenderVertUniformBlockExtended vert_ublock;
+    shader::RenderFragUniformBlockExtended frag_ublock;
+
+    std::vector<uint8_t> scratch_indices;
+    std::vector<uint8_t> scratch_stream;
+
+    explicit MetalContextImpl(MetalState &state)
+        : state(state) {}
+
+    MetalStateImpl &impl() { return *state.impl; }
+    void begin_pass();
+    void end_pass();
+    void apply_dynamic_state();
+};
+
+} // namespace renderer::metal
