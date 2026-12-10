@@ -20,6 +20,7 @@
 #include <display/state.h>
 #include <mem/state.h>
 #include <renderer/display_layout.h>
+#include <util/presentation.h>
 #include <util/log.h>
 
 #include <algorithm>
@@ -185,10 +186,13 @@ void present_frame(MetalState &state, DisplayState &display, MemState &mem) {
         return;
 
     DisplayFrameInfo frame;
+    // when the game's frame was handed over (frame generation paces itself on these)
+    std::chrono::steady_clock::time_point source_time{};
     {
         std::lock_guard<std::mutex> guard(display.display_info_mutex);
         frame = display.next_rendered_frame;
-        state.should_display.exchange(false, std::memory_order_relaxed);
+        if (state.should_display.exchange(false, std::memory_order_relaxed))
+            source_time = display.frame_ready_at;
     }
     state.update_overlays();
     if (!frame.base)
@@ -271,43 +275,83 @@ void present_frame(MetalState &state, DisplayState &display, MemState &mem) {
 
     const uint32_t out_w = static_cast<uint32_t>(std::lround(display.viewport_w));
     const uint32_t out_h = static_cast<uint32_t>(std::lround(display.viewport_h));
-    id<MTLTexture> picture = source;
-    float u0 = 0.0f, v0 = static_cast<float>(offset_y) / source.height;
-    float u1 = static_cast<float>(width) / source.width, v1 = static_cast<float>(offset_y + height) / source.height;
-    bool smooth = presenter.filter != "Nearest";
-    if (presenter.filter == "MetalFX") {
-        if (id<MTLTexture> upscaled = upscale(impl, command_buffer, source, offset_y, width, height, out_w, out_h)) {
-            picture = upscaled;
-            u0 = 0.0f;
-            v0 = 0.0f;
-            u1 = 1.0f;
-            v1 = 1.0f;
+    const bool smooth = presenter.filter != "Nearest";
+    const bool metalfx = presenter.filter == "MetalFX";
+
+    // Frame generation: in-between frames made from the last two, shown before this one
+    std::array<id<MTLTexture>, 2> between{};
+    unsigned slots = 0;
+    double spacing = 0.0;
+    const bool generation_on = vulkan::frame_generation_enabled().load(std::memory_order_relaxed);
+    const bool allowed = source_time != std::chrono::steady_clock::time_point{} && source_time > presenter.last_source_time;
+    if (generation_on && allowed && !presentation::low_latency().load(std::memory_order_relaxed)) {
+        if (!presenter.frame_gen)
+            presenter.frame_gen = std::make_unique<MetalFrameGenerator>(impl);
+        if (presenter.frame_gen->ready()) {
+            const unsigned refresh_hz = std::clamp(presentation::refresh_hz().load(std::memory_order_relaxed), 60u, 120u);
+            presenter.last_source_time = source_time;
+            slots = presenter.frame_gen->new_frame(source_time, refresh_hz);
+            between = presenter.frame_gen->record(command_buffer, source, offset_y, width, height, slots);
+            spacing = presenter.frame_gen->presentation_interval_s(slots + 1, refresh_hz);
         }
+    } else if (presenter.frame_gen && (!generation_on || allowed)) {
+        presenter.frame_gen->reset();
     }
 
-    id<CAMetalDrawable> drawable = [presenter.layer nextDrawable];
-    if (!drawable) {
-        [command_buffer commit];
-        dispatch_semaphore_signal(presenter.frames_in_flight);
-        return;
-    }
+    // Draws one picture (a part of `texture`) into a drawable of its own and hands it to the screen,
+    // at least `after` seconds after the one before
+    bool presented_any = false;
+    const auto show = [&](id<MTLTexture> texture, uint32_t part_y, uint32_t part_w, uint32_t part_h, double after) {
+        id<MTLTexture> picture = texture;
+        float u0 = 0.0f, v0 = static_cast<float>(part_y) / texture.height;
+        float u1 = static_cast<float>(part_w) / texture.width, v1 = static_cast<float>(part_y + part_h) / texture.height;
+        if (metalfx) {
+            if (id<MTLTexture> upscaled = upscale(impl, command_buffer, texture, part_y, part_w, part_h, out_w, out_h)) {
+                picture = upscaled;
+                u0 = 0.0f;
+                v0 = 0.0f;
+                u1 = 1.0f;
+                v1 = 1.0f;
+            }
+        }
 
-    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-    pass.colorAttachments[0].texture = drawable.texture;
-    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-    pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
-    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    id<MTLRenderCommandEncoder> encoder = [command_buffer renderCommandEncoderWithDescriptor:pass];
-    [encoder setViewport:MTLViewport{ display.viewport_x, display.viewport_y, display.viewport_w, display.viewport_h, 0, 1 }];
-    draw_picture(encoder, presenter.pipeline, picture, smooth ? presenter.linear : presenter.nearest, u0, v0, u1, v1);
-    [encoder endEncoding];
+        id<CAMetalDrawable> drawable = [presenter.layer nextDrawable];
+        if (!drawable)
+            return;
+
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = drawable.texture;
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1);
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        id<MTLRenderCommandEncoder> encoder = [command_buffer renderCommandEncoderWithDescriptor:pass];
+        [encoder setViewport:MTLViewport{ display.viewport_x, display.viewport_y, display.viewport_w, display.viewport_h, 0, 1 }];
+        draw_picture(encoder, presenter.pipeline, picture, smooth ? presenter.linear : presenter.nearest, u0, v0, u1, v1);
+        [encoder endEncoding];
+
+        if (after > 0.0)
+            [command_buffer presentDrawable:drawable afterMinimumDuration:after];
+        else
+            [command_buffer presentDrawable:drawable];
+        presentation::counters().shown.fetch_add(1, std::memory_order_relaxed);
+        presented_any = true;
+    };
+
+    for (unsigned i = 0; i < slots; i++) {
+        // a slot whose frame couldn't be made shows the game's frame: the screen keeps its rhythm
+        if (between[i])
+            show(between[i], 0, presenter.frame_gen->width(), presenter.frame_gen->height(), presented_any ? spacing : 0.0);
+        else
+            show(source, offset_y, width, height, presented_any ? spacing : 0.0);
+        vulkan::frame_generation_count().fetch_add(1, std::memory_order_relaxed);
+    }
+    show(source, offset_y, width, height, slots ? spacing : 0.0);
 
     dispatch_semaphore_t semaphore = presenter.frames_in_flight;
     [command_buffer addCompletedHandler:^(id<MTLCommandBuffer>) {
         dispatch_semaphore_signal(semaphore);
     }];
     impl.transient.attach(command_buffer);
-    [command_buffer presentDrawable:drawable];
     [command_buffer commit];
 }
 

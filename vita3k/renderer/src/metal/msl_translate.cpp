@@ -105,4 +105,39 @@ MslShader translate_to_msl(const std::vector<uint32_t> &spirv, bool is_vertex, b
     return result;
 }
 
+MslShader translate_compute_to_msl(const std::vector<uint32_t> &spirv) {
+    MslShader result;
+    if (spirv.empty()) {
+        result.error = "no SPIR-V";
+        return result;
+    }
+    try {
+        spirv_cross::CompilerMSL compiler(spirv);
+        const auto entries = compiler.get_entry_points_and_stages();
+        if (entries.empty()) {
+            result.error = "no entry point";
+            return result;
+        }
+        const std::string entry_name = entries.front().name;
+        compiler.set_entry_point(entry_name, spv::ExecutionModelGLCompute);
+
+        spirv_cross::CompilerMSL::Options options;
+        options.platform = spirv_cross::CompilerMSL::Options::iOS;
+        options.msl_version = spirv_cross::CompilerMSL::Options::make_msl_version(2, 4);
+        compiler.set_msl_options(options);
+
+        const spv::ExecutionModel model = spv::ExecutionModelGLCompute;
+        for (uint32_t i = 0; i < 4; i++)
+            bind(compiler, model, 0, i, i == 2 ? 1 : 2 + i, i, i);
+        bind(compiler, model, spirv_cross::kPushConstDescSet, spirv_cross::kPushConstBinding, 0, 0, 0);
+
+        result.source = compiler.compile();
+        result.entry = compiler.get_cleansed_entry_point_name(entry_name, model);
+    } catch (const std::exception &e) {
+        result.source.clear();
+        result.error = e.what();
+    }
+    return result;
+}
+
 } // namespace renderer::metal

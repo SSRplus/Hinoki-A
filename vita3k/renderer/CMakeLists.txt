@@ -72,6 +72,7 @@ if(IOS)
 	set(METAL_RENDERER_SOURCES
 		src/metal/buffers.mm
 		src/metal/formats.mm
+		src/metal/frame_generation.mm
 		src/metal/pipeline.mm
 		src/metal/present.mm
 		src/metal/renderer.mm

@@ -34,6 +34,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -44,6 +45,15 @@
 #include <vector>
 
 #import <dispatch/dispatch.h>
+
+// The frame generation switches, shared with the Vulkan renderer (renderer/vulkan/frame_generation.h,
+// declared here to keep its Vulkan headers out)
+namespace renderer::vulkan {
+std::atomic<bool> &frame_generation_enabled();
+std::atomic<bool> &frame_generation_continuous();
+bool continuous_frame_generation_enabled();
+std::atomic<uint64_t> &frame_generation_count();
+} // namespace renderer::vulkan
 
 namespace renderer::metal {
 
@@ -246,6 +256,55 @@ struct MetalTextureCacheImpl {
     std::vector<uint8_t> scratch;
 };
 
+// ---------------------------------------------------------------- frame generation (frame_generation.mm)
+
+class MetalFrameGenerator {
+public:
+    explicit MetalFrameGenerator(MetalStateImpl &impl);
+    bool ready() const { return ok; }
+    // notes a new game frame; how many in-between frames fit the pace (see the Vulkan renderer)
+    unsigned new_frame(std::chrono::steady_clock::time_point now, unsigned refresh_hz);
+    // keeps the frame (a part of `source`) and makes up to two in-between frames, in showing order
+    std::array<id<MTLTexture>, 2> record(id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
+        uint32_t offset_y, uint32_t width, uint32_t height, unsigned generated_count);
+    // time between the frames of a group, in seconds
+    double presentation_interval_s(unsigned frame_count, unsigned refresh_hz) const;
+    void reset();
+    uint32_t width() const { return hist_w; }
+    uint32_t height() const { return hist_h; }
+
+private:
+    MetalStateImpl &impl;
+    bool ok = false;
+    id<MTLComputePipelineState> prepare = nil, luma = nil, motion = nil, smooth = nil, synth = nil, diff = nil;
+    id<MTLSamplerState> sampler = nil;
+    std::array<id<MTLTexture>, 2> hist{}, luma1{}, luma0{};
+    id<MTLTexture> field0 = nil, field1 = nil, field2 = nil;
+    std::array<id<MTLTexture>, 2> intermediate{};
+    uint32_t hist_w = 0, hist_h = 0, l1_w = 0, l1_h = 0, l0_w = 0, l0_h = 0;
+    int newest = 0;
+    bool history_valid = false;
+
+    id<MTLBuffer> diff_buffer = nil;
+    bool diff_pending = false;
+    std::shared_ptr<std::atomic<bool>> diff_running = std::make_shared<std::atomic<bool>>(false);
+    int static_pairs = 0;
+
+    std::chrono::steady_clock::time_point last_frame{};
+    double interval_ms = 0.0;
+    bool repeat_current = false;
+    unsigned phases = 1;
+    bool active = false;
+    int in_range_run = 0;
+    int out_of_range_run = 0;
+
+    id<MTLComputePipelineState> make_kernel(const char *name);
+    id<MTLTexture> make_image(uint32_t w, uint32_t h, MTLPixelFormat format);
+    void create_images(uint32_t w, uint32_t h);
+    void dispatch(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipelineState> pipeline,
+        std::array<id<MTLTexture>, 3> sampled, id<MTLTexture> storage, uint32_t w, uint32_t h, const void *params);
+};
+
 // ---------------------------------------------------------------- presentation (present.mm)
 
 struct Presenter {
@@ -271,6 +330,10 @@ struct Presenter {
     id<MTLTexture> scaler_output = nil;
     uint32_t scaler_in_w = 0, scaler_in_h = 0, scaler_out_w = 0, scaler_out_h = 0;
     bool metalfx_failed = false;
+
+    // frame generation (made the first time it is on)
+    std::unique_ptr<MetalFrameGenerator> frame_gen;
+    std::chrono::steady_clock::time_point last_source_time{};
 
     bool init(MetalStateImpl &impl);
     void cleanup();

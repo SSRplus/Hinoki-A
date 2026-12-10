@@ -50,4 +50,8 @@ struct MslShader {
 // point_size: the draw is a point list (Metal then needs a point size from the vertex function)
 MslShader translate_to_msl(const std::vector<uint32_t> &spirv, bool is_vertex, bool point_size);
 
+// The renderer's own compute shaders (frame generation): binding i of set 0 is texture i and sampler
+// i (binding 2 is buffer 1 when it is a storage buffer), the push constants are buffer 0
+MslShader translate_compute_to_msl(const std::vector<uint32_t> &spirv);
+
 } // namespace renderer::metal
