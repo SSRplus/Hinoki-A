@@ -31,7 +31,7 @@ namespace shader {
 static constexpr int COLOR_ATTACHMENT_TEXTURE_SLOT_IMAGE = 0;
 static constexpr int MASK_TEXTURE_SLOT_IMAGE = 1;
 static constexpr int COLOR_ATTACHMENT_RAW_TEXTURE_SLOT_IMAGE = 3;
-static constexpr uint32_t CURRENT_VERSION = 26;
+static constexpr uint32_t CURRENT_VERSION = 27;
 // fragment shader using the rendering surface as a storage image (because of shader interlock) have a line
 // layout (constant_id = GAMMA_CORRECTION_SPECIALIZATIO_ID) const bool is_srgb = false;
 // Setting this constant to true performs gamma correction in the shader
@@ -63,6 +63,10 @@ struct Hints {
 
     // the write pass of a vertex program whose memory writes are split off (features.split_vertex_stores)
     bool vertex_store_pass = false;
+
+    // the register format the shader patcher was asked for: a native-color fragment program may leave
+    // its result packed that way instead of in the declared type
+    SceGxmOutputRegisterFormat output_register_format = SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED;
 };
 
 // A vertex program that writes memory, translated as two variants (see FeatureState::split_vertex_stores)

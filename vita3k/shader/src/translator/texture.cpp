@@ -333,7 +333,8 @@ void shader::usse::USSETranslatorVisitor::do_texture_queries(const NonDependentT
         spv::Id fetch_result = do_fetch_texture(m_b.createLoad(texture_query.sampler, spv::NoPrecision), texture_query.sampler_index, texture_query.dim, coord_inst, store_op.type, proj ? 4 : 0, 0);
         store_op.num = texture_query.dest_offset;
 
-        const Imm4 mask = (1U << texture_query.component_count) - 1;
+        const uint8_t stored_components = texture_query.store_component_count ? texture_query.store_component_count : texture_query.component_count;
+        const Imm4 mask = (1U << stored_components) - 1;
 
         store(store_op, fetch_result, mask);
     }
@@ -363,6 +364,14 @@ bool USSETranslatorVisitor::smp(
     Imm7 src0_n,
     Imm7 src1_n,
     Imm7 src2_n) {
+    // a sample leaves real data in its destination, so a later partial VPCK has to keep it
+    struct SampleStoreScope {
+        bool &flag;
+        explicit SampleStoreScope(bool &f)
+            : flag(f) { flag = true; }
+        ~SampleStoreScope() { flag = false; }
+    } sample_store_scope(m_store_from_texture_sample);
+
     // Decode src0
     Instruction inst;
     inst.opr.src0 = decode_src0(inst.opr.src0, src0_n, src0_bank, src0_ext, true, 8, m_second_program);
@@ -543,13 +552,15 @@ bool USSETranslatorVisitor::smp(
             std::vector<int> sampler_indices;
             std::vector<int> index_to_segment;
             constexpr int sa_count = 32 * 4;
-            // if dim is 2, do not look for cubes and if dim is 3, only look for cubes
-            const bool request_cube = dim == 3;
+            // dim is only the coordinate count the compiler allocated: a 2D texture can be in a 3D switch
+            spv::Id coords_2d = coords;
+            if (dim == 3)
+                coords_2d = m_b.createOp(spv::OpVectorShuffle, type_f32_v[2], { { true, coords }, { true, coords }, { false, 0 }, { false, 1 } });
             for (auto &smp : m_spirv_params.samplers) {
                 if (smp.first < sa_count)
                     continue;
 
-                if (request_cube != smp.second.is_cube)
+                if (dim == 2 && smp.second.is_cube)
                     continue;
 
                 samplers.push_back(&smp.second);
@@ -566,7 +577,8 @@ bool USSETranslatorVisitor::smp(
                 if (tb_dest_fmt[fconv_type] == DataType::UNK)
                     inst.opr.dest.type = smp->component_type;
 
-                spv::Id result = do_fetch_texture(m_b.createLoad(smp->id, spv::NoPrecision), smp->index, dim, { coords, static_cast<int>(DataType::F32) }, inst.opr.dest.type, lod_mode, extra1, extra2);
+                const int case_dim = smp->is_cube ? 3 : 2;
+                spv::Id result = do_fetch_texture(m_b.createLoad(smp->id, spv::NoPrecision), smp->index, case_dim, { smp->is_cube ? coords : coords_2d, static_cast<int>(DataType::F32) }, inst.opr.dest.type, lod_mode, extra1, extra2);
                 const Imm4 dest_mask = (1U << smp->component_count) - 1;
                 store(inst.opr.dest, result, dest_mask);
 

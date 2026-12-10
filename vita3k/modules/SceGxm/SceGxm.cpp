@@ -4756,6 +4756,7 @@ EXPORT(int, sceGxmShaderPatcherCreateFragmentProgram, SceGxmShaderPatcher *shade
     if (!renderer::create(fp->renderer_data, *emuenv.renderer, *programId->program.get(mem), blendInfo, emuenv.renderer->gxp_ptr_map)) {
         return RET_ERROR(SCE_GXM_ERROR_DRIVER);
     }
+    fp->renderer_data->output_register_format = outputFormat;
 
     shaderPatcher->fragment_program_cache.emplace(key, *fragmentProgram);
 
@@ -6333,6 +6334,7 @@ bool gxm_load(EmuEnvState &emuenv, state::Reader &in) {
                 in.fail(fmt::format("fragment program {} could not be made again", log_hex(program_ptr.address())));
                 return false;
             }
+            program->renderer_data->output_register_format = key.output_format;
             patcher->fragment_program_cache.emplace(key, program_ptr);
         }
     }
