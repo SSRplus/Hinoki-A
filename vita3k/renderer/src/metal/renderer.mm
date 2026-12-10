@@ -193,7 +193,8 @@ bool MetalState::init() {
     features.direct_fragcolor = true; // Metal framebuffer fetch, read as a subpass input
     features.support_shader_interlock = false;
     features.support_texture_barrier = false;
-    features.use_mask_bit = false;
+    // the GXM mask: a texture mask updates draw into, read by the fragment programs (as on Vulkan)
+    features.use_mask_bit = true;
     features.spirv_shader = false;
     features.support_unknown_format = false;
     features.preserve_f16_nan_as_u16 = false;

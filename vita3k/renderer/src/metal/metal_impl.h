@@ -20,6 +20,7 @@
 // The Metal side of the Metal renderer (Objective-C++ with ARC only)
 
 #include "metal_prelude.h"
+#include "msl_translate.h"
 
 #include <renderer/metal/functions.h>
 #include <renderer/metal/state.h>
@@ -218,6 +219,8 @@ public:
     // nil if it could not be made (its draws are skipped)
     id<MTLRenderPipelineState> retrieve(MetalContext &context, SceGxmPrimitiveType type, MemState &mem);
     id<MTLDepthStencilState> retrieve_depth_stencil(const GxmRecordState &record);
+    // no depth or stencil test (mask updates, drawn into the mask alone)
+    id<MTLDepthStencilState> no_depth_stencil();
     const VertexLayout &vertex_layout(const SceGxmVertexProgram &program);
     void cleanup();
 
@@ -231,6 +234,11 @@ private:
     std::unordered_map<uint64_t, id<MTLFunction>> functions;
     std::unordered_map<uint64_t, bool> failed_functions;
     std::unordered_map<uint64_t, VertexLayout> vertex_layouts;
+    // for draws without a fragment program: only the mask test (see the Vulkan renderer)
+    id<MTLFunction> mask_test = nil;
+    bool mask_test_failed = false;
+    id<MTLFunction> mask_test_function();
+    id<MTLDepthStencilState> disabled_depth_stencil = nil;
 };
 
 // ---------------------------------------------------------------- textures (texture.mm)
@@ -375,6 +383,8 @@ struct MetalRenderTargetImpl {
     id<MTLTexture> transient_color = nil;
     // depth/stencil for scenes whose depth buffer is not kept in guest memory
     id<MTLTexture> depth = nil;
+    // the GXM mask (RGBA8, 0 where fragments are rejected)
+    id<MTLTexture> mask = nil;
     uint32_t base_width = 0;
     uint32_t base_height = 0;
 };
@@ -398,6 +408,9 @@ struct MetalContextImpl {
     uint32_t target_width = 0;
     uint32_t target_height = 0;
     bool color_clear = false;
+    // the mask of the render target, and whether the pass under way draws into it (mask updates)
+    id<MTLTexture> mask_texture = nil;
+    bool in_mask_pass = false;
     double clear_depth = 1.0;
     uint32_t clear_stencil = 0;
     bool depth_load = false;
@@ -449,7 +462,7 @@ struct MetalContextImpl {
         : state(state) {}
 
     MetalStateImpl &impl() { return *state.impl; }
-    void begin_pass();
+    void begin_pass(bool maskupdate = false);
     void end_pass();
     void apply_dynamic_state();
 };

@@ -34,6 +34,8 @@ constexpr uint32_t VERTEX_UNIFORM_BUFFER = 17; // set 0 binding 2: the GXM verte
 constexpr uint32_t FRAGMENT_INFO_BUFFER = 0; // set 0 binding 1: RenderFragUniformBlock
 constexpr uint32_t FRAGMENT_UNIFORM_BUFFER = 1; // set 0 binding 3: the GXM fragment uniforms
 // Textures and samplers: binding i of set 2 (vertex) or 3 (fragment) is texture i and sampler i
+// The GXM mask (set 1 binding 1, read by fragment programs to reject what it masks)
+constexpr uint32_t FRAGMENT_MASK_TEXTURE = 16;
 
 struct MslShader {
     std::string source;

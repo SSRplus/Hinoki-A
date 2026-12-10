@@ -130,6 +130,24 @@ static void set_context_impl(MetalContext &context, MemState &mem, MetalRenderTa
     ctx.command_buffer = [impl.queue commandBuffer];
     ctx.command_buffer.label = @"Scene";
     ctx.passes_started = false;
+    ctx.in_mask_pass = false;
+
+    // the GXM mask starts the scene at the value of the depth/stencil surface (as on Vulkan)
+    if (context.state.features.use_mask_bit) {
+        MetalRenderTargetImpl &rt_impl = *rt->impl;
+        if (!rt_impl.mask || rt_impl.mask.width < rt->width || rt_impl.mask.height < rt->height)
+            rt_impl.mask = make_target_texture(impl.device, MTLPixelFormatRGBA8Unorm, rt->width, rt->height, "GXM mask");
+        ctx.mask_texture = rt_impl.mask;
+        const double initial = record.depth_stencil_surface.mask ? 1.0 : 0.0;
+        MTLRenderPassDescriptor *clear = [MTLRenderPassDescriptor renderPassDescriptor];
+        clear.colorAttachments[0].texture = ctx.mask_texture;
+        clear.colorAttachments[0].loadAction = MTLLoadActionClear;
+        clear.colorAttachments[0].clearColor = MTLClearColorMake(initial, initial, initial, initial);
+        clear.colorAttachments[0].storeAction = MTLStoreActionStore;
+        [[ctx.command_buffer renderCommandEncoderWithDescriptor:clear] endEncoding];
+    } else {
+        ctx.mask_texture = nil;
+    }
     ctx.refresh_pipeline = true;
     ctx.current_pipeline = nil;
     ctx.bound_pipeline = nil;
@@ -147,9 +165,29 @@ static void set_context_impl(MetalContext &context, MemState &mem, MetalRenderTa
         sync_viewport_flat(context);
 }
 
-void MetalContextImpl::begin_pass() {
+void MetalContextImpl::begin_pass(bool maskupdate) {
     if (encoder || !command_buffer)
         return;
+
+    if (maskupdate) {
+        // mask updates draw into the mask alone
+        if (!mask_texture)
+            return;
+        MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = mask_texture;
+        pass.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        pass.renderTargetWidth = std::min<NSUInteger>(target_width, mask_texture.width);
+        pass.renderTargetHeight = std::min<NSUInteger>(target_height, mask_texture.height);
+        encoder = [command_buffer renderCommandEncoderWithDescriptor:pass];
+        in_mask_pass = true;
+        pass_counts_samples = false;
+        [encoder setFrontFacingWinding:MTLWindingCounterClockwise];
+        bound_pipeline = nil;
+        bound_depth_stencil = nil;
+        return;
+    }
+    in_mask_pass = false;
 
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     MTLRenderPassColorAttachmentDescriptor *color = pass.colorAttachments[0];
@@ -425,22 +463,30 @@ static void draw_impl(MetalContext &context, SceGxmPrimitiveType type, SceGxmInd
     }
 
     const SceGxmFragmentProgram &gxm_fragment_program = *record.fragment_program.get(mem);
-    if (gxm_fragment_program.is_maskupdate) {
-        // the GXM mask is not emulated by this renderer yet: its updates draw nothing visible
-        LOG_INFO_ONCE("Metal: mask updates are not drawn (the GXM mask is not emulated yet)");
+    const bool maskupdate = gxm_fragment_program.is_maskupdate;
+    if (maskupdate && !ctx.mask_texture) {
         clear_streams(record);
         return;
     }
 
-    if (!ctx.encoder)
-        ctx.begin_pass();
+    // mask updates and the other draws go to different passes
+    if (ctx.encoder && ctx.in_mask_pass != maskupdate)
+        ctx.end_pass();
+    if (!ctx.encoder) {
+        if (maskupdate && !ctx.passes_started)
+            // the scene's clears come first
+            ctx.begin_pass();
+        if (maskupdate && ctx.encoder)
+            ctx.end_pass();
+        ctx.begin_pass(maskupdate);
+    }
     if (!ctx.encoder) {
         clear_streams(record);
         return;
     }
 
     // a draw whose color nothing observes and which leaves depth and stencil untouched has no effect
-    if (record.skip_color_output && !may_write_depth_stencil(record)) {
+    if (!maskupdate && record.skip_color_output && !may_write_depth_stencil(record)) {
         clear_streams(record);
         return;
     }
@@ -483,7 +529,7 @@ static void draw_impl(MetalContext &context, SceGxmPrimitiveType type, SceGxmInd
         [encoder setRenderPipelineState:ctx.current_pipeline];
         ctx.bound_pipeline = ctx.current_pipeline;
     }
-    id<MTLDepthStencilState> depth_stencil = impl.pipelines.retrieve_depth_stencil(record);
+    id<MTLDepthStencilState> depth_stencil = maskupdate ? impl.pipelines.no_depth_stencil() : impl.pipelines.retrieve_depth_stencil(record);
     if (ctx.bound_depth_stencil != depth_stencil) {
         [encoder setDepthStencilState:depth_stencil];
         ctx.bound_depth_stencil = depth_stencil;
@@ -518,9 +564,10 @@ static void draw_impl(MetalContext &context, SceGxmPrimitiveType type, SceGxmInd
         }
         [encoder setScissorRect:scissor];
     }
-    [encoder setDepthBias:static_cast<float>(record.depth_bias_unit)
-               slopeScale:static_cast<float>(record.depth_bias_slope) * context.state.res_multiplier
-                    clamp:0.0f];
+    if (!maskupdate)
+        [encoder setDepthBias:static_cast<float>(record.depth_bias_unit)
+                   slopeScale:static_cast<float>(record.depth_bias_slope) * context.state.res_multiplier
+                        clamp:0.0f];
     if (record.two_sided == SCE_GXM_TWO_SIDED_ENABLED) {
         // GXM gives its front two-sided state to clockwise triangles (see retrieve_depth_stencil)
         [encoder setStencilFrontReferenceValue:record.back_stencil_state_values.ref backReferenceValue:record.front_stencil_state_values.ref];
@@ -595,6 +642,9 @@ static void draw_impl(MetalContext &context, SceGxmPrimitiveType type, SceGxmInd
             [encoder setFragmentTexture:ctx.fragment_textures[i] ? ctx.fragment_textures[i] : impl.default_texture atIndex:i];
             [encoder setFragmentSamplerState:ctx.fragment_samplers[i] ? ctx.fragment_samplers[i] : impl.default_sampler atIndex:i];
         }
+        // the mask the fragment programs test (mask updates draw into it instead)
+        if (!maskupdate && ctx.mask_texture)
+            [encoder setFragmentTexture:ctx.mask_texture atIndex:FRAGMENT_MASK_TEXTURE];
     }
 
     // indices: only the vertex range the draw uses is copied, the indices are rebased on its first

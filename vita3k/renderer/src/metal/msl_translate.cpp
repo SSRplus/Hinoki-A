@@ -89,6 +89,7 @@ MslShader translate_to_msl(const std::vector<uint32_t> &spirv, bool is_vertex, b
         } else {
             bind(compiler, model, 0, 1, FRAGMENT_INFO_BUFFER, 0, 0);
             bind(compiler, model, 0, 3, FRAGMENT_UNIFORM_BUFFER, 0, 0);
+            bind(compiler, model, 1, 1, 0, FRAGMENT_MASK_TEXTURE, FRAGMENT_MASK_TEXTURE);
             for (uint32_t i = 0; i < 16; i++)
                 bind(compiler, model, 3, i, 0, i, i);
         }

@@ -339,12 +339,14 @@ id<MTLRenderPipelineState> PipelineCache::retrieve(MetalContext &context, SceGxm
         Sha256Hash vertex, fragment;
         uint32_t fragment_mode;
         uint32_t skip_color;
+        uint32_t maskupdate;
     } key_data;
     memset(&key_data, 0, sizeof(key_data));
     key_data.vertex = record.vertex_program_hash;
     key_data.fragment = record.fragment_program_hash;
     key_data.fragment_mode = record.front_side_fragment_program_mode;
     key_data.skip_color = record.skip_color_output;
+    key_data.maskupdate = fragment_program_gxm.is_maskupdate;
     uint64_t key = XXH3_64bits(&key_data, sizeof(key_data));
     key ^= fragment_program.blending_hash;
     key ^= vertex_program_gxm.key_hash * 0x9E3779B97F4A7C15ULL;
@@ -370,10 +372,14 @@ id<MTLRenderPipelineState> PipelineCache::retrieve(MetalContext &context, SceGxm
     const VertexLayout &input = vertex_layout(vertex_program_gxm);
 
     id<MTLFunction> vertex_function = retrieve_function(*vertex_gxp, vertex_program_gxm.renderer_data->hash, true, points, context.shader_hints);
-    const bool fragment_disabled = record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED || fragment_gxp->has_no_effect();
+    const bool maskupdate = fragment_program_gxm.is_maskupdate;
+    const bool fragment_disabled = !maskupdate && (record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED || fragment_gxp->has_no_effect());
     id<MTLFunction> fragment_function = nil;
     if (!fragment_disabled)
         fragment_function = retrieve_function(*fragment_gxp, fragment_program.hash, false, false, context.shader_hints);
+    else if (impl->state.features.use_mask_bit)
+        // depth-only draws still need the mask test before depth/stencil updates (as on Vulkan)
+        fragment_function = mask_test_function();
 
     if (!vertex_function || (!fragment_disabled && !fragment_function)) {
         failed_pipelines[key] = true;
@@ -388,9 +394,13 @@ id<MTLRenderPipelineState> PipelineCache::retrieve(MetalContext &context, SceGxm
     descriptor.rasterSampleCount = 1;
 
     MTLRenderPipelineColorAttachmentDescriptor *color = descriptor.colorAttachments[0];
-    color.pixelFormat = ctx.color_format;
+    color.pixelFormat = maskupdate ? MTLPixelFormatRGBA8Unorm : ctx.color_format;
     const bool frag_has_no_output = (fragment_gxp->program_flags & SCE_GXM_PROGRAM_FLAG_OUTPUT_UNDEFINED) != 0;
-    if (fragment_disabled || frag_has_no_output || record.skip_color_output) {
+    if (maskupdate) {
+        // the mask itself, written whole
+        color.writeMask = MTLColorWriteMaskAll;
+        color.blendingEnabled = NO;
+    } else if (fragment_disabled || frag_has_no_output || record.skip_color_output) {
         // nothing (or nothing that can be seen) is written
         color.writeMask = MTLColorWriteMaskNone;
         color.blendingEnabled = NO;
@@ -415,8 +425,9 @@ id<MTLRenderPipelineState> PipelineCache::retrieve(MetalContext &context, SceGxm
             color.alphaBlendOperation = to_blend_op(static_cast<vk::BlendOp>(fragment_program.alpha_op));
         }
     }
-    descriptor.depthAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
-    descriptor.stencilAttachmentPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    // mask updates draw into the mask alone, without depth
+    descriptor.depthAttachmentPixelFormat = maskupdate ? MTLPixelFormatInvalid : MTLPixelFormatDepth32Float_Stencil8;
+    descriptor.stencilAttachmentPixelFormat = maskupdate ? MTLPixelFormatInvalid : MTLPixelFormatDepth32Float_Stencil8;
 
     const auto start = std::chrono::steady_clock::now();
     NSError *error = nil;
@@ -494,6 +505,34 @@ id<MTLDepthStencilState> PipelineCache::retrieve_depth_stencil(const GxmRecordSt
     return result;
 }
 
+id<MTLFunction> PipelineCache::mask_test_function() {
+    if (mask_test || mask_test_failed)
+        return mask_test;
+    const MslShader msl = translate_to_msl(shader::create_mask_test_shader(), false, false);
+    if (msl.error.empty()) {
+        NSError *error = nil;
+        id<MTLLibrary> library = [impl->device newLibraryWithSource:[NSString stringWithUTF8String:msl.source.c_str()] options:nil error:&error];
+        if (library)
+            mask_test = [library newFunctionWithName:[NSString stringWithUTF8String:msl.entry.c_str()]];
+        else
+            LOG_ERROR("Metal: the mask test shader does not compile: {}", error ? error.localizedDescription.UTF8String : "");
+    } else {
+        LOG_ERROR("Metal: could not translate the mask test shader: {}", msl.error);
+    }
+    mask_test_failed = mask_test == nil;
+    return mask_test;
+}
+
+id<MTLDepthStencilState> PipelineCache::no_depth_stencil() {
+    if (!disabled_depth_stencil) {
+        MTLDepthStencilDescriptor *descriptor = [MTLDepthStencilDescriptor new];
+        descriptor.depthCompareFunction = MTLCompareFunctionAlways;
+        descriptor.depthWriteEnabled = NO;
+        disabled_depth_stencil = [impl->device newDepthStencilStateWithDescriptor:descriptor];
+    }
+    return disabled_depth_stencil;
+}
+
 void PipelineCache::cleanup() {
     pipelines.clear();
     failed_pipelines.clear();
@@ -501,6 +540,9 @@ void PipelineCache::cleanup() {
     functions.clear();
     failed_functions.clear();
     vertex_layouts.clear();
+    mask_test = nil;
+    mask_test_failed = false;
+    disabled_depth_stencil = nil;
 }
 
 } // namespace renderer::metal
