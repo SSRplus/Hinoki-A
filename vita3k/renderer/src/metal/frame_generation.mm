@@ -209,11 +209,6 @@ unsigned MetalFrameGenerator::new_frame(std::chrono::steady_clock::time_point no
     return has_spare_refresh && dt >= interval_ms * 0.2 ? phases : 0;
 }
 
-double MetalFrameGenerator::presentation_interval_s(unsigned frame_count, unsigned refresh_hz) const {
-    const double spacing = std::clamp(interval_ms / frame_count - 0.8, 920.0 / refresh_hz, max_interval_ms / 2.0);
-    return spacing / 1000.0;
-}
-
 void MetalFrameGenerator::dispatch(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipelineState> pipeline,
     std::array<id<MTLTexture>, 3> sampled, id<MTLTexture> storage, uint32_t w, uint32_t h, const void *params) {
     [encoder setComputePipelineState:pipeline];
@@ -228,7 +223,7 @@ void MetalFrameGenerator::dispatch(id<MTLComputeCommandEncoder> encoder, id<MTLC
 }
 
 std::array<id<MTLTexture>, 2> MetalFrameGenerator::record(id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
-    uint32_t offset_y, uint32_t width, uint32_t height, unsigned generated_count) {
+    uint32_t offset_y, uint32_t width, uint32_t height, unsigned generated_count, bool &interpolated) {
     std::array<id<MTLTexture>, 2> result{};
     if (!ok || !source || width == 0 || height == 0)
         return result;
@@ -329,6 +324,7 @@ std::array<id<MTLTexture>, 2> MetalFrameGenerator::record(id<MTLCommandBuffer> c
     if (generated_count == 2 && !intermediate[1])
         intermediate[1] = make_image(hist_w, hist_h, MTLPixelFormatRGBA8Unorm);
 
+    interpolated = true;
     // motion: coarse, then finer from it
     params = Params{};
     params.src_size[0] = static_cast<int32_t>(l0_w);

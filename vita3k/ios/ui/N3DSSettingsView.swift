@@ -715,6 +715,7 @@ struct N3DSGameSettingsView: View {
             Row(key: "texture_filter", title: "Texture filter",
                 options: [("0", L("None")), ("1", "Anime4K"), ("2", "Bicubic"), ("3", "ScaleForce"), ("4", "xBRZ"), ("5", "MMPX")]),
             Row(key: "async_shader_compilation", title: "Async shader compilation", options: onOff),
+            Row(key: "use_disk_shader_cache", title: "Keep and preload shaders", options: onOff),
             Row(key: "shaders_accurate_mul", title: "Accurate shader multiplication", options: onOff),
             Row(key: "custom_textures", title: "Custom textures", options: onOff),
         ]
@@ -738,6 +739,13 @@ struct N3DSGameSettingsView: View {
     var body: some View {
         Form {
             GamePerformanceProfilePicker(app: app)
+            Section {
+                NavigationLink {
+                    N3DSControllerMappingView(titleId: app.titleId)
+                } label: {
+                    Label("Controller mapping", systemImage: "gamecontroller")
+                }
+            }
             Section {
                 ForEach(graphics, id: \.key) { row in picker(row) }
             } header: {
@@ -937,5 +945,100 @@ enum N3DSFeatures {
     static var frameGeneration: Bool {
         guard #available(iOS 26.0, *), let type = NSClassFromString("VTLowLatencyFrameInterpolationConfiguration") else { return false }
         return (type as AnyObject).value(forKey: "supported") as? Bool ?? false
+    }
+}
+
+/// Overrides are stored by physical control, so both the legacy face-button defaults and gamepad hotplug still work.
+struct N3DSControllerMapping {
+    enum Input: String, CaseIterable {
+        case a = "A", b = "B", x = "X", y = "Y", l1 = "L1", r1 = "R1", l2 = "L2", r2 = "R2"
+        case up = "D-pad up", down = "D-pad down", left = "D-pad left", right = "D-pad right"
+        case menu = "Start / Menu", options = "Select / Options"
+    }
+
+    static let targets: [(N3DSKey, String)] = [
+        (.a, "A"), (.b, "B"), (.x, "X"), (.y, "Y"), (.l, "L"), (.r, "R"), (.zl, "ZL"), (.zr, "ZR"),
+        (.up, "D-pad up"), (.down, "D-pad down"), (.left, "D-pad left"), (.right, "D-pad right"),
+        (.select, "Select"), (.start, "Start"), (.home, "3DS HOME"),
+    ]
+
+    static func key(_ titleId: String) -> String { "n3ds.controllerMapping.\(titleId)" }
+    static func touchKey(_ titleId: String) -> String { "n3ds.perGameTouch.\(titleId)" }
+
+    static func read(_ titleId: String) -> [String: String] {
+        UserDefaults.standard.dictionary(forKey: key(titleId)) as? [String: String] ?? [:]
+    }
+
+    static func mask(for input: Input, default guest: N3DSKey, overrides: [String: String]) -> UInt32 {
+        guard let raw = overrides[input.rawValue], let value = UInt32(raw) else { return guest.rawValue }
+        return value == 0 || N3DSKey(rawValue: value) != nil ? value : guest.rawValue
+    }
+}
+
+struct N3DSControllerMappingView: View {
+    let titleId: String
+    var done: (() -> Void)? = nil
+    @State private var mapping: [String: String] = [:]
+    @State private var gameTouchLayout = false
+
+    var body: some View {
+        Form {
+            Section {
+                ForEach(N3DSControllerMapping.Input.allCases, id: \.self) { input in
+                    Picker(L(input.rawValue), selection: setting(input.rawValue, default: "")) {
+                        Text("Default").tag("")
+                        Text("Unassigned").tag("0")
+                        ForEach(N3DSControllerMapping.targets, id: \.0) { target in
+                            Text(L(target.1)).tag(String(target.0.rawValue))
+                        }
+                    }
+                }
+            } header: {
+                Text("Physical buttons")
+            } footer: {
+                Text("Guide, quick-state chords and the fast-forward shortcut keep their existing bindings.")
+            }
+            Section {
+                Toggle("Swap Circle Pad and C-stick", isOn: flag("swapSticks"))
+                Toggle("Invert Circle Pad Y", isOn: flag("invertCircle"))
+                Toggle("Invert C-stick Y", isOn: flag("invertCStick"))
+            } header: {
+                Text("Analog sticks")
+            }
+            Section {
+                Toggle("Use a touch layout for this game", isOn: $gameTouchLayout)
+                    .onValueChange(of: gameTouchLayout) { _, value in
+                        UserDefaults.standard.set(value, forKey: N3DSControllerMapping.touchKey(titleId))
+                    }
+                Button("Reset controller mapping", role: .destructive) {
+                    mapping = [:]
+                    UserDefaults.standard.removeObject(forKey: N3DSControllerMapping.key(titleId))
+                }
+            } footer: {
+                Text("With the game layout on, use Edit layout from the in-game menu to move or resize its touch controls.")
+            }
+        }
+        .navigationTitle("Controller mapping")
+        .onAppear {
+            mapping = N3DSControllerMapping.read(titleId)
+            gameTouchLayout = UserDefaults.standard.bool(forKey: N3DSControllerMapping.touchKey(titleId))
+        }
+        .toolbar {
+            if let done {
+                ToolbarItem(placement: .confirmationAction) { Button("Done", action: done) }
+            }
+        }
+    }
+
+    private func setting(_ key: String, default fallback: String) -> Binding<String> {
+        Binding(get: { mapping[key] ?? fallback }, set: { value in
+            mapping[key] = value == fallback ? nil : value
+            UserDefaults.standard.set(mapping, forKey: N3DSControllerMapping.key(titleId))
+        })
+    }
+
+    private func flag(_ key: String) -> Binding<Bool> {
+        let value = setting(key, default: "0")
+        return Binding(get: { value.wrappedValue == "1" }, set: { value.wrappedValue = $0 ? "1" : "0" })
     }
 }

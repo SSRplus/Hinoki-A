@@ -88,17 +88,14 @@ bool Presenter::init(MetalStateImpl &impl) {
     linear = [impl.device newSamplerStateWithDescriptor:sampler];
 
     // at most this many frames are on their way to the screen (the game waits beyond that)
-    frames_in_flight = dispatch_semaphore_create(3);
+    for (auto &slot : frames_in_flight)
+        slot = dispatch_semaphore_create(1);
     return pipeline != nil;
 }
 
 void Presenter::cleanup() {
-    drawable = nil;
-    command_buffer = nil;
-    memory_frame = nil;
-    scaler = nil;
-    scaler_input = nil;
-    scaler_output = nil;
+    memory_frames = {};
+    scalers = {};
 }
 
 static void draw_picture(id<MTLRenderCommandEncoder> encoder, id<MTLRenderPipelineState> pipeline, id<MTLTexture> texture, id<MTLSamplerState> sampler,
@@ -113,8 +110,9 @@ static void draw_picture(id<MTLRenderCommandEncoder> encoder, id<MTLRenderPipeli
 
 // MetalFX spatial upscaling of the picture to the size it's shown at. nil if it can't be used.
 static id<MTLTexture> upscale(MetalStateImpl &impl, id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
-    uint32_t offset_y, uint32_t width, uint32_t height, uint32_t out_w, uint32_t out_h) {
+    uint32_t offset_y, uint32_t width, uint32_t height, uint32_t out_w, uint32_t out_h, bool generated) {
     Presenter &presenter = impl.presenter;
+    SpatialScaler &entry = presenter.scalers[generated ? 1 : 0];
     if (presenter.metalfx_failed || out_w <= width || out_h <= height || out_w > 16384 || out_h > 16384)
         return nil;
     if (@available(iOS 16.0, macOS 13.0, *)) {
@@ -123,8 +121,8 @@ static id<MTLTexture> upscale(MetalStateImpl &impl, id<MTLCommandBuffer> command
             LOG_INFO("Metal: MetalFX is not available on this GPU");
             return nil;
         }
-        if (!presenter.scaler || presenter.scaler_in_w != width || presenter.scaler_in_h != height
-            || presenter.scaler_out_w != out_w || presenter.scaler_out_h != out_h) {
+        if (entry.scaler_in_w != width || entry.scaler_in_h != height
+            || entry.scaler_out_w != out_w || entry.scaler_out_h != out_h) {
             MTLFXSpatialScalerDescriptor *descriptor = [MTLFXSpatialScalerDescriptor new];
             descriptor.inputWidth = width;
             descriptor.inputHeight = height;
@@ -133,35 +131,38 @@ static id<MTLTexture> upscale(MetalStateImpl &impl, id<MTLCommandBuffer> command
             descriptor.colorTextureFormat = MTLPixelFormatRGBA8Unorm;
             descriptor.outputTextureFormat = MTLPixelFormatRGBA8Unorm;
             descriptor.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
-            presenter.scaler = [descriptor newSpatialScalerWithDevice:impl.device];
-            if (!presenter.scaler) {
-                presenter.metalfx_failed = true;
+            entry.scaler_in_w = width;
+            entry.scaler_in_h = height;
+            entry.scaler_out_w = out_w;
+            entry.scaler_out_h = out_h;
+            entry.scaler_input = nil;
+            entry.scaler_output = nil;
+            entry.scaler = [descriptor newSpatialScalerWithDevice:impl.device];
+            if (!entry.scaler) {
                 LOG_WARN("Metal: MetalFX refused a {}x{} to {}x{} scaler", width, height, out_w, out_h);
                 return nil;
             }
             MTLTextureDescriptor *input = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:width height:height mipmapped:NO];
-            input.usage = presenter.scaler.colorTextureUsage | MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            input.usage = entry.scaler.colorTextureUsage | MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
             input.storageMode = MTLStorageModePrivate;
-            presenter.scaler_input = [impl.device newTextureWithDescriptor:input];
+            entry.scaler_input = [impl.device newTextureWithDescriptor:input];
             MTLTextureDescriptor *output = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:out_w height:out_h mipmapped:NO];
-            output.usage = presenter.scaler.outputTextureUsage | MTLTextureUsageShaderRead;
+            output.usage = entry.scaler.outputTextureUsage | MTLTextureUsageShaderRead;
             output.storageMode = MTLStorageModePrivate;
-            presenter.scaler_output = [impl.device newTextureWithDescriptor:output];
-            presenter.scaler_in_w = width;
-            presenter.scaler_in_h = height;
-            presenter.scaler_out_w = out_w;
-            presenter.scaler_out_h = out_h;
-            if (!presenter.scaler_input || !presenter.scaler_output) {
-                presenter.scaler = nil;
-                presenter.metalfx_failed = true;
+            entry.scaler_output = [impl.device newTextureWithDescriptor:output];
+            if (!entry.scaler_input || !entry.scaler_output) {
+                entry.scaler = nil;
                 return nil;
             }
             LOG_INFO("Metal: MetalFX upscaling {}x{} to {}x{}", width, height, out_w, out_h);
         }
 
+        if (!entry.scaler)
+            return nil;
+
         // the part of the surface to show, as a texture of its own (with the surface's swizzle applied)
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-        pass.colorAttachments[0].texture = presenter.scaler_input;
+        pass.colorAttachments[0].texture = entry.scaler_input;
         pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
         pass.colorAttachments[0].storeAction = MTLStoreActionStore;
         id<MTLRenderCommandEncoder> encoder = [command_buffer renderCommandEncoderWithDescriptor:pass];
@@ -169,12 +170,12 @@ static id<MTLTexture> upscale(MetalStateImpl &impl, id<MTLCommandBuffer> command
         draw_picture(encoder, presenter.pipeline_rgba, source, presenter.nearest, 0.0f, offset_y / th, width / tw, (offset_y + height) / th);
         [encoder endEncoding];
 
-        presenter.scaler.colorTexture = presenter.scaler_input;
-        presenter.scaler.outputTexture = presenter.scaler_output;
-        presenter.scaler.inputContentWidth = width;
-        presenter.scaler.inputContentHeight = height;
-        [presenter.scaler encodeToCommandBuffer:command_buffer];
-        return presenter.scaler_output;
+        entry.scaler.colorTexture = entry.scaler_input;
+        entry.scaler.outputTexture = entry.scaler_output;
+        entry.scaler.inputContentWidth = width;
+        entry.scaler.inputContentHeight = height;
+        [entry.scaler encodeToCommandBuffer:command_buffer];
+        return entry.scaler_output;
     }
     return nil;
 }
@@ -237,12 +238,18 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
     }
 
     // not too far ahead of the screen
-    if (dispatch_semaphore_wait(presenter.frames_in_flight, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC)) != 0) {
+    dispatch_semaphore_t semaphore = presenter.frames_in_flight[presenter.next_upload];
+    if (dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC)) != 0) {
+        presentation::counters().skipped.fetch_add(1, std::memory_order_relaxed);
         LOG_WARN_ONCE("Metal: the screen did not take a frame for 250 ms, skipping one");
         return;
     }
 
     id<MTLCommandBuffer> command_buffer = [impl.queue commandBuffer];
+    if (!command_buffer) {
+        dispatch_semaphore_signal(semaphore);
+        return;
+    }
     command_buffer.label = @"Present";
 
     // the picture: a surface the GPU drew, or the frame in guest memory
@@ -256,21 +263,22 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
         offset_y = 0;
         const void *pixels = frame.base.get(mem);
         if (!pixels || width == 0 || height == 0) {
-            dispatch_semaphore_signal(presenter.frames_in_flight);
+            dispatch_semaphore_signal(semaphore);
             return;
         }
-        // a new texture each time: the previous frame may still be read by the GPU
-        MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:width height:height mipmapped:NO];
-        descriptor.usage = MTLTextureUsageShaderRead;
-        descriptor.storageMode = MTLStorageModeShared;
-        presenter.memory_frame = [impl.device newTextureWithDescriptor:descriptor];
-        if (!presenter.memory_frame) {
-            [command_buffer commit];
-            dispatch_semaphore_signal(presenter.frames_in_flight);
+        auto &upload = presenter.memory_frames[presenter.next_upload];
+        if (!upload || upload.width != width || upload.height != height) {
+            MTLTextureDescriptor *descriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm width:width height:height mipmapped:NO];
+            descriptor.usage = MTLTextureUsageShaderRead;
+            descriptor.storageMode = MTLStorageModeShared;
+            upload = [impl.device newTextureWithDescriptor:descriptor];
+        }
+        if (!upload || frame.pitch < width) {
+            dispatch_semaphore_signal(semaphore);
             return;
         }
-        [presenter.memory_frame replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:pixels bytesPerRow:frame.pitch * 4];
-        source = presenter.memory_frame;
+        [upload replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0 withBytes:pixels bytesPerRow:frame.pitch * 4];
+        source = upload;
     }
 
     const uint32_t out_w = static_cast<uint32_t>(std::lround(display.viewport_w));
@@ -281,32 +289,40 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
     // Frame generation: in-between frames made from the last two, shown before this one
     std::array<id<MTLTexture>, 2> between{};
     unsigned slots = 0;
-    double spacing = 0.0;
+    bool interpolated = false;
+    const unsigned refresh_hz = std::clamp(presentation::refresh_hz().load(std::memory_order_relaxed), 60u, 120u);
     const bool generation_on = vulkan::frame_generation_enabled().load(std::memory_order_relaxed);
     const bool allowed = source_time != std::chrono::steady_clock::time_point{} && source_time > presenter.last_source_time;
     if (generation_on && allowed && !presentation::low_latency().load(std::memory_order_relaxed)) {
         if (!presenter.frame_gen)
             presenter.frame_gen = std::make_unique<MetalFrameGenerator>(impl);
         if (presenter.frame_gen->ready()) {
-            const unsigned refresh_hz = std::clamp(presentation::refresh_hz().load(std::memory_order_relaxed), 60u, 120u);
             presenter.last_source_time = source_time;
             slots = presenter.frame_gen->new_frame(source_time, refresh_hz);
-            between = presenter.frame_gen->record(command_buffer, source, offset_y, width, height, slots);
-            spacing = presenter.frame_gen->presentation_interval_s(slots + 1, refresh_hz);
+            between = presenter.frame_gen->record(command_buffer, source, offset_y, width, height, slots, interpolated);
         }
     } else if (presenter.frame_gen && (!generation_on || allowed)) {
         presenter.frame_gen->reset();
     }
 
-    // Draws one picture (a part of `texture`) into a drawable of its own and hands it to the screen,
-    // at least `after` seconds after the one before
-    bool presented_any = false;
-    const auto show = [&](id<MTLTexture> texture, uint32_t part_y, uint32_t part_w, uint32_t part_h, double after) {
+    // Use at most one physical refresh for pacing. Basing this delay on a stalled guest feeds the
+    // renderer's own back pressure back into the next guest frame and can settle at half speed.
+    const double minimum_duration = slots ? 0.92 / refresh_hz : 0.0;
+    const auto show = [&](id<MTLTexture> texture, uint32_t part_y, uint32_t part_w, uint32_t part_h, bool generated) {
+        const auto start = std::chrono::steady_clock::now();
+        id<CAMetalDrawable> drawable = [presenter.layer nextDrawable];
+        presentation::counters().wait_ns.fetch_add(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count(), std::memory_order_relaxed);
+        if (!drawable) {
+            presentation::counters().skipped.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+
         id<MTLTexture> picture = texture;
         float u0 = 0.0f, v0 = static_cast<float>(part_y) / texture.height;
         float u1 = static_cast<float>(part_w) / texture.width, v1 = static_cast<float>(part_y + part_h) / texture.height;
         if (metalfx) {
-            if (id<MTLTexture> upscaled = upscale(impl, command_buffer, texture, part_y, part_w, part_h, out_w, out_h)) {
+            if (id<MTLTexture> upscaled = upscale(impl, command_buffer, texture, part_y, part_w, part_h, out_w, out_h, generated)) {
                 picture = upscaled;
                 u0 = 0.0f;
                 v0 = 0.0f;
@@ -314,10 +330,6 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
                 v1 = 1.0f;
             }
         }
-
-        id<CAMetalDrawable> drawable = [presenter.layer nextDrawable];
-        if (!drawable)
-            return;
 
         MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
         pass.colorAttachments[0].texture = drawable.texture;
@@ -329,25 +341,47 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
         draw_picture(encoder, presenter.pipeline, picture, smooth ? presenter.linear : presenter.nearest, u0, v0, u1, v1);
         [encoder endEncoding];
 
-        if (after > 0.0)
-            [command_buffer presentDrawable:drawable afterMinimumDuration:after];
+        const bool synthetic = generated && interpolated;
+        [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+            if (shown.presentedTime <= 0)
+                return;
+            presentation::counters().shown.fetch_add(1, std::memory_order_relaxed);
+            if (synthetic)
+                vulkan::frame_generation_count().fetch_add(1, std::memory_order_relaxed);
+        }];
+        if (minimum_duration > 0.0)
+            [command_buffer presentDrawable:drawable afterMinimumDuration:minimum_duration];
         else
             [command_buffer presentDrawable:drawable];
-        presentation::counters().shown.fetch_add(1, std::memory_order_relaxed);
-        presented_any = true;
+        return true;
     };
 
-    for (unsigned i = 0; i < slots; i++) {
-        // a slot whose frame couldn't be made shows the game's frame: the screen keeps its rhythm
-        if (between[i])
-            show(between[i], 0, presenter.frame_gen->width(), presenter.frame_gen->height(), presented_any ? spacing : 0.0);
-        else
-            show(source, offset_y, width, height, presented_any ? spacing : 0.0);
-        vulkan::frame_generation_count().fetch_add(1, std::memory_order_relaxed);
+    bool drawable_unavailable = false;
+    for (unsigned i = 0; i < slots; ++i) {
+        if (!between[i])
+            break;
+        id<MTLCommandBuffer> next = [impl.queue commandBuffer];
+        if (!next)
+            break;
+        bool shown;
+        @autoreleasepool {
+            shown = show(between[i], 0, presenter.frame_gen->width(), presenter.frame_gen->height(), true);
+        }
+        if (!shown) {
+            drawable_unavailable = true;
+            break;
+        }
+        // Submit before requesting the next drawable so a full pool can make progress.
+        [command_buffer commit];
+        command_buffer = next;
     }
-    show(source, offset_y, width, height, slots ? spacing : 0.0);
+    if (!drawable_unavailable) {
+        @autoreleasepool {
+            show(source, offset_y, width, height, false);
+        }
+    }
+    presenter.next_upload = (presenter.next_upload + 1) % Presenter::max_in_flight;
 
-    dispatch_semaphore_t semaphore = presenter.frames_in_flight;
     [command_buffer addCompletedHandler:^(id<MTLCommandBuffer>) {
         dispatch_semaphore_signal(semaphore);
     }];

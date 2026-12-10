@@ -83,7 +83,7 @@ enum N3DSSettings {
 
     /// Settings a game can have of its own (applied by the core at that game's boot)
     static let perGameKeys = ["graphics_api", "resolution_factor", "texture_filter", "async_shader_compilation", "shaders_accurate_mul",
-                              "custom_textures", "is_new_3ds", "region_value", "system_language", "cpu_clock_percentage"]
+                              "custom_textures", "is_new_3ds", "region_value", "system_language", "cpu_clock_percentage", "use_disk_shader_cache"]
 
     static func gameValue(_ key: String, for id: String) -> String? {
         takeString(v3k_n3ds_game_setting(id, key))
@@ -1760,13 +1760,19 @@ final class N3DSGameViewController: UIViewController {
         "n3ds.controls." + (comfortStyle ? "comfort." : vitaStyle ? "vita." : "") + (isPortrait ? "portrait" : N3DSSettings.landscapeLayout)
     }
 
+    private var activePlacementsKey: String {
+        gameTouchLayout ? "n3ds.titleControls.\(app.titleId)." + placementsKey : placementsKey
+    }
+
     private var comfortStyle: Bool { N3DSSettings.controlStyle == "comfort" }
     private var vitaStyle: Bool { N3DSSettings.controlStyle == "vita" }
 
     private func loadPlacementsIfNeeded() {
-        guard placementsLoadedFor != placementsKey else { return }
-        placementsLoadedFor = placementsKey
-        if let data = UserDefaults.standard.data(forKey: placementsKey), let saved = try? JSONDecoder().decode([String: Placement].self, from: data) {
+        let key = activePlacementsKey
+        guard placementsLoadedFor != key else { return }
+        placementsLoadedFor = key
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: key) ?? defaults.data(forKey: placementsKey), let saved = try? JSONDecoder().decode([String: Placement].self, from: data) {
             placements = saved
         } else {
             placements = [:]
@@ -1774,10 +1780,10 @@ final class N3DSGameViewController: UIViewController {
     }
 
     private func savePlacements() {
-        if placements.isEmpty {
-            UserDefaults.standard.removeObject(forKey: placementsKey)
+        if placements.isEmpty && !gameTouchLayout {
+            UserDefaults.standard.removeObject(forKey: activePlacementsKey)
         } else if let data = try? JSONEncoder().encode(placements) {
-            UserDefaults.standard.set(data, forKey: placementsKey)
+            UserDefaults.standard.set(data, forKey: activePlacementsKey)
         }
     }
 
@@ -2019,20 +2025,24 @@ final class N3DSGameViewController: UIViewController {
 
     /// read once per game start (a per-frame UserDefaults read costs for nothing)
     private let padByLabel = N3DSSettings.padByLabel
+    private lazy var controllerMapping = N3DSControllerMapping.read(app.titleId)
+    private lazy var gameTouchLayout = UserDefaults.standard.bool(forKey: N3DSControllerMapping.touchKey(app.titleId))
 
     private func controllerState() -> (UInt32, CGPoint, CGPoint) {
         guard let pad = gamepad else { return (0, .zero, .zero) }
         var mask: UInt32 = 0
-        let faces: [(GCControllerButtonInput?, N3DSKey)] = padByLabel
-            ? [(pad.buttonA, .a), (pad.buttonB, .b), (pad.buttonX, .x), (pad.buttonY, .y)]
-            : [(pad.buttonA, .b), (pad.buttonB, .a), (pad.buttonX, .y), (pad.buttonY, .x)]
-        let others: [(GCControllerButtonInput?, N3DSKey)] = [
-            (pad.leftShoulder, .l), (pad.rightShoulder, .r), (pad.leftTrigger, .zl), (pad.rightTrigger, .zr),
-            (pad.buttonMenu, .start), (pad.buttonOptions, .select), (pad.dpad.up, .up), (pad.dpad.down, .down),
-            (pad.dpad.left, .left), (pad.dpad.right, .right),
+        let inputs: [(GCControllerButtonInput?, N3DSControllerMapping.Input, N3DSKey)] = [
+            (pad.buttonA, .a, padByLabel ? .a : .b), (pad.buttonB, .b, padByLabel ? .b : .a),
+            (pad.buttonX, .x, padByLabel ? .x : .y), (pad.buttonY, .y, padByLabel ? .y : .x),
+            (pad.leftShoulder, .l1, .l), (pad.rightShoulder, .r1, .r),
+            (pad.leftTrigger, .l2, .zl), (pad.rightTrigger, .r2, .zr),
+            (pad.buttonMenu, .menu, .start), (pad.buttonOptions, .options, .select),
+            (pad.dpad.up, .up, .up), (pad.dpad.down, .down, .down),
+            (pad.dpad.left, .left, .left), (pad.dpad.right, .right, .right),
         ]
-        for (input, key) in faces where input?.isPressed == true { mask |= key.rawValue }
-        for (input, key) in others where input?.isPressed == true { mask |= key.rawValue }
+        for (input, source, destination) in inputs where input?.isPressed == true {
+            mask |= N3DSControllerMapping.mask(for: source, default: destination, overrides: controllerMapping)
+        }
         // the guide button opens Hinoki's menu, not the 3DS HOME menu
         if pad.buttonHome?.isPressed == true, !menuOpen {
             DispatchQueue.main.async { [weak self] in self?.showMenu() }
@@ -2050,7 +2060,10 @@ final class N3DSGameViewController: UIViewController {
                                         dead: zones.leftDead, full: zones.fullPush)
         let (rx, ry) = StickZones.apply(CGFloat(pad.rightThumbstick.xAxis.value), CGFloat(pad.rightThumbstick.yAxis.value),
                                         dead: zones.rightDead, full: zones.fullPush)
-        return (mask, CGPoint(x: lx, y: ly), CGPoint(x: rx, y: ry))
+        let swapped = controllerMapping["swapSticks"] == "1"
+        let circle = CGPoint(x: swapped ? rx : lx, y: (swapped ? ry : ly) * (controllerMapping["invertCircle"] == "1" ? -1 : 1))
+        let cStick = CGPoint(x: swapped ? lx : rx, y: (swapped ? ly : ry) * (controllerMapping["invertCStick"] == "1" ? -1 : 1))
+        return (mask, circle, cStick)
     }
 
     /// 1: menu (Select + Start, 1.2 s as on PS Vita), 2: quick save (Select + L, 0.4 s), 3: quick load (Select + R, 1.2 s: a
@@ -2702,6 +2715,9 @@ final class N3DSGameViewController: UIViewController {
                 self?.pauseForSheet()
                 self?.showControlStylePicker()
             },
+            .init(symbol: "gamecontroller", title: L("Controller mapping"), section: .controls) { [weak self] in
+                self?.showControllerMapping()
+            },
             .init(symbol: "dot.circle.and.hand.point.up.left.fill", title: L("Stick dead zones"), section: .controls) { [weak self] in
                 guard let self else { return }
                 pauseForSheet()
@@ -2834,6 +2850,26 @@ final class N3DSGameViewController: UIViewController {
         }
         sheet.addAction(UIAlertAction(title: L("Cancel"), style: .cancel) { [weak self] _ in self?.closeMenu() })
         present(sheet: sheet)
+    }
+
+    private func showControllerMapping() {
+        pauseForSheet()
+        let host = UIHostingController(rootView: NavigationStack { N3DSControllerMappingView(titleId: app.titleId, done: {}) })
+        host.rootView = NavigationStack {
+            N3DSControllerMappingView(titleId: app.titleId) { [weak self, weak host] in
+                host?.dismiss(animated: true) {
+                    guard let self else { return }
+                    controllerMapping = N3DSControllerMapping.read(app.titleId)
+                    gameTouchLayout = UserDefaults.standard.bool(forKey: N3DSControllerMapping.touchKey(app.titleId))
+                    placementsLoadedFor = ""
+                    view.setNeedsLayout()
+                    closeMenu()
+                }
+            }
+        }
+        host.modalPresentationStyle = .formSheet
+        host.isModalInPresentation = true
+        present(host, animated: true)
     }
 
     private func pauseForSheet() {

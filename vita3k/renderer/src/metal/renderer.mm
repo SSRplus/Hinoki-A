@@ -269,6 +269,7 @@ void MetalState::set_screen_filter(const std::string_view &filter) {
 void MetalState::apply_screen_filter(const std::string_view &filter) {
     impl->presenter.filter = std::string(filter);
     impl->presenter.metalfx_failed = false;
+    impl->presenter.scalers = {};
     LOG_INFO("Metal renderer screen filter: {}", filter.empty() ? "Bilinear" : std::string(filter));
 }
 

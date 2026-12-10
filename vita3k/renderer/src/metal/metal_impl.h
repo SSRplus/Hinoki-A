@@ -274,9 +274,7 @@ public:
     unsigned new_frame(std::chrono::steady_clock::time_point now, unsigned refresh_hz);
     // keeps the frame (a part of `source`) and makes up to two in-between frames, in showing order
     std::array<id<MTLTexture>, 2> record(id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
-        uint32_t offset_y, uint32_t width, uint32_t height, unsigned generated_count);
-    // time between the frames of a group, in seconds
-    double presentation_interval_s(unsigned frame_count, unsigned refresh_hz) const;
+        uint32_t offset_y, uint32_t width, uint32_t height, unsigned generated_count, bool &interpolated);
     void reset();
     uint32_t width() const { return hist_w; }
     uint32_t height() const { return hist_h; }
@@ -315,6 +313,13 @@ private:
 
 // ---------------------------------------------------------------- presentation (present.mm)
 
+struct SpatialScaler {
+    id<MTLFXSpatialScaler> scaler = nil;
+    id<MTLTexture> scaler_input = nil;
+    id<MTLTexture> scaler_output = nil;
+    uint32_t scaler_in_w = 0, scaler_in_h = 0, scaler_out_w = 0, scaler_out_h = 0;
+};
+
 struct Presenter {
     CAMetalLayer *layer = nil;
     // drawing into the screen (its own format) and into RGBA8 textures
@@ -322,21 +327,16 @@ struct Presenter {
     id<MTLRenderPipelineState> pipeline_rgba = nil;
     id<MTLSamplerState> nearest = nil;
     id<MTLSamplerState> linear = nil;
-    dispatch_semaphore_t frames_in_flight = nil;
 
-    // a frame drawn by render_frame, shown by swap_window
-    id<CAMetalDrawable> drawable = nil;
-    id<MTLCommandBuffer> command_buffer = nil;
-
-    // the game's frame when it is not a surface the GPU drew (read from guest memory)
-    id<MTLTexture> memory_frame = nil;
+    // The completion semaphore bounds the number of uploads still read by the GPU.
+    static constexpr size_t max_in_flight = 3;
+    std::array<dispatch_semaphore_t, max_in_flight> frames_in_flight{};
+    std::array<id<MTLTexture>, max_in_flight> memory_frames{};
+    size_t next_upload = 0;
 
     std::string filter = "Bilinear";
-    // MetalFX spatial upscaling (the MetalFX screen filter)
-    id<MTLFXSpatialScaler> scaler = nil;
-    id<MTLTexture> scaler_input = nil;
-    id<MTLTexture> scaler_output = nil;
-    uint32_t scaler_in_w = 0, scaler_in_h = 0, scaler_out_w = 0, scaler_out_h = 0;
+    // Interpolated and guest images can have different source resolutions.
+    std::array<SpatialScaler, 2> scalers{};
     bool metalfx_failed = false;
 
     // frame generation (made the first time it is on)
