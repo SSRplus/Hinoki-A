@@ -1023,11 +1023,11 @@ struct N3DSControllerMappingView: View {
             mapping = N3DSControllerMapping.read(titleId)
             gameTouchLayout = UserDefaults.standard.bool(forKey: N3DSControllerMapping.touchKey(titleId))
         }
-        .toolbar {
+        .navigationBarItems(trailing: Group {
             if let done {
-                ToolbarItem(placement: .confirmationAction) { Button("Done", action: done) }
+                Button("Done", action: done)
             }
-        }
+        })
     }
 
     private func setting(_ key: String, default fallback: String) -> Binding<String> {

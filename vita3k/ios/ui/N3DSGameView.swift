@@ -2854,19 +2854,20 @@ final class N3DSGameViewController: UIViewController {
 
     private func showControllerMapping() {
         pauseForSheet()
-        let host = UIHostingController(rootView: NavigationStack { N3DSControllerMappingView(titleId: app.titleId, done: {}) })
-        host.rootView = NavigationStack {
-            N3DSControllerMappingView(titleId: app.titleId) { [weak self, weak host] in
-                host?.dismiss(animated: true) {
+        let mappingView = NavigationView {
+            N3DSControllerMappingView(titleId: app.titleId) { [weak self] in
+                self?.dismiss(animated: true) { [weak self] in
                     guard let self else { return }
-                    controllerMapping = N3DSControllerMapping.read(app.titleId)
-                    gameTouchLayout = UserDefaults.standard.bool(forKey: N3DSControllerMapping.touchKey(app.titleId))
-                    placementsLoadedFor = ""
-                    view.setNeedsLayout()
-                    closeMenu()
+                    self.controllerMapping = N3DSControllerMapping.read(self.app.titleId)
+                    self.gameTouchLayout = UserDefaults.standard.bool(forKey: N3DSControllerMapping.touchKey(self.app.titleId))
+                    self.placementsLoadedFor = ""
+                    self.view.setNeedsLayout()
+                    self.closeMenu()
                 }
             }
         }
+        .navigationViewStyle(StackNavigationViewStyle())
+        let host = UIHostingController(rootView: mappingView)
         host.modalPresentationStyle = .formSheet
         host.isModalInPresentation = true
         present(host, animated: true)
