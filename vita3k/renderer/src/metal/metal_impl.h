@@ -100,7 +100,8 @@ struct Allocation {
 // yet, a buffer of its own is made for the data.
 class TransientBuffers {
 public:
-    static constexpr uint64_t RING_SIZE = 64ull << 20;
+    static constexpr uint64_t RING_SIZE = 128ull << 20;
+    static constexpr NSUInteger CHUNK_SIZE = 8u << 20;
 
     void init(id<MTLDevice> device);
     Allocation allocate(uint32_t size, uint32_t alignment = 16);
@@ -118,8 +119,10 @@ private:
     uint64_t committed = 0;
     // head of the last command buffer the GPU finished
     std::shared_ptr<std::atomic<uint64_t>> done = std::make_shared<std::atomic<uint64_t>>(0);
-    // buffers made when the ring was full
+    // chunks made when the ring was full (given back with the next command buffer)
     std::vector<id<MTLBuffer>> overflow;
+    id<MTLBuffer> chunk = nil;
+    uint64_t chunk_used = 0;
 };
 
 // ---------------------------------------------------------------- surfaces (surface.mm)
@@ -238,12 +241,9 @@ public:
     void cleanup();
 
 private:
-    struct ArchiveWriter;
     void init_archive();
     id<MTLRenderPipelineState> make_pipeline(MTLRenderPipelineDescriptor *descriptor, NSError **error);
     bool archive_initialized = false;
-    id<MTLBinaryArchive> archive = nil;
-    std::shared_ptr<ArchiveWriter> archive_writer;
     fs::path msl_cache_path;
     id<MTLFunction> retrieve_function(const SceGxmProgram &program, const Sha256Hash &hash, bool is_vertex, bool point_size,
         const shader::Hints &hints);
@@ -376,6 +376,14 @@ struct Presenter {
     std::array<OverlayVertices, max_in_flight> overlay_vertices{};
     size_t next_upload = 0;
 
+    // Screen-sized pictures waiting for the presentation queue (which waits for drawables, so the
+    // render thread doesn't). screens_free counts those not in use.
+    static constexpr size_t screen_count = 4;
+    std::array<id<MTLTexture>, screen_count> screens{};
+    size_t next_screen = 0;
+    dispatch_semaphore_t screens_free = nil;
+    dispatch_queue_t present_queue = nil;
+
     std::string filter = "Bilinear";
     // Interpolated and guest images can have different source resolutions.
     std::array<SpatialScaler, 2> scalers{};
@@ -438,8 +446,41 @@ struct MetalRenderTargetImpl {
     uint32_t base_height = 0;
 };
 
+// Result buffers of visibility queries: one per scene that counts samples, back here once the
+// counts are read (on Metal's completion thread)
+struct VisibilityPool {
+    std::mutex mutex;
+    std::vector<id<MTLBuffer>> free;
+    id<MTLBuffer> take(id<MTLDevice> device);
+    void give_back(id<MTLBuffer> buffer);
+};
+
+// What the render command encoder was given, to skip setting it again (reset with each encoder).
+// Objects are compared by address: the command buffer keeps what it was given alive, so an address
+// can't be reused by another object while the encoder lives.
+struct EncoderBindings {
+    int cull = -1;
+    int fill = -1;
+    bool has_viewport = false;
+    MTLViewport viewport{};
+    bool has_scissor = false;
+    MTLScissorRect scissor{};
+    bool has_bias = false;
+    float bias[2]{};
+    int64_t stencil_front = -1;
+    int64_t stencil_back = -1;
+    std::array<const void *, 16> vertex_textures{};
+    std::array<const void *, 16> vertex_samplers{};
+    std::array<const void *, 16> fragment_textures{};
+    std::array<const void *, 16> fragment_samplers{};
+    const void *mask = nullptr;
+    std::array<const void *, 32> vertex_buffers{};
+    std::array<NSUInteger, 32> vertex_offsets{};
+};
+
 struct MetalContextImpl {
     MetalState &state;
+    EncoderBindings bound;
 
     MetalRenderTarget *render_target = nullptr;
 
@@ -499,6 +540,7 @@ struct MetalContextImpl {
     // one slot of 8 bytes per draw that counts samples, in the scene's order
     static constexpr uint32_t VISIBILITY_SLOTS = 8192;
     id<MTLBuffer> visibility_results = nil;
+    std::shared_ptr<VisibilityPool> visibility_pool = std::make_shared<VisibilityPool>();
     struct VisibilitySlot {
         Address word;
         bool increment;

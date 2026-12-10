@@ -40,103 +40,26 @@ static bool precise_math_asked() {
     return env && env[0] == '1';
 }
 
-static NSURL *file_url(const fs::path &path) {
-    return [NSURL fileURLWithPath:[NSString stringWithUTF8String:fs_utils::path_to_utf8(path).c_str()]];
-}
-
-static id<MTLBinaryArchive> open_archive(id<MTLDevice> device, const fs::path &path) {
-    MTLBinaryArchiveDescriptor *descriptor = [MTLBinaryArchiveDescriptor new];
-    descriptor.url = file_url(path);
-    return [device newBinaryArchiveWithDescriptor:descriptor error:nullptr];
-}
-
-static dispatch_queue_t archive_queue() {
-    static dispatch_queue_t queue = dispatch_queue_create("Vita Metal pipeline cache",
-        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
-    return queue;
-}
-
-struct PipelineCache::ArchiveWriter {
-    fs::path path;
-    id<MTLBinaryArchive> disk = nil;
-    std::atomic<unsigned> pending{ 0 };
-    unsigned dirty = 0;
-
-    void flush() {
-        if (!dirty || !disk)
-            return;
-        auto temporary = path;
-        temporary += ".tmp";
-        if (![disk serializeToURL:file_url(temporary) error:nullptr])
-            return;
-        std::error_code ec;
-        fs::rename(temporary, path, ec);
-        if (!ec)
-            dirty = 0;
-    }
-};
-
+// The translated MSL of each shader is kept on disk (the SPIR-V cache's sibling): a game's second
+// boot skips the GXP -> SPIR-V -> MSL work. The compiled pipelines are cached by iOS itself (Metal's
+// own shader cache). MTLBinaryArchive was tried for that and removed: it was the likely cause of a
+// crash inside Metal (a null read on its background queue right after a pipeline was made).
 void PipelineCache::init_archive() {
     if (archive_initialized || !disk_cache_enabled || impl->state.shaders_path.empty())
         return;
     archive_initialized = true;
-    const auto os = NSProcessInfo.processInfo.operatingSystemVersion;
     msl_cache_path = impl->state.shaders_path / fmt::format("metal-1-{}-{}", shader::CURRENT_VERSION, impl->state.get_features_mask());
     std::error_code ec;
     fs::create_directories(msl_cache_path, ec);
-    if (ec) {
+    if (ec)
         msl_cache_path.clear();
-        return;
-    }
-    const auto path = msl_cache_path / fmt::format("pipelines-{}-{}-{}.metalarc",
-        os.majorVersion, os.minorVersion, os.patchVersion);
-    archive = open_archive(impl->device, path);
-    if (archive)
-        LOG_INFO("Metal: loaded the native pipeline archive");
-    auto writer = std::make_shared<ArchiveWriter>();
-    writer->path = path;
-    std::atomic_store(&archive_writer, std::move(writer));
 }
 
 void PipelineCache::save_archive() {
-    auto writer = std::atomic_load(&archive_writer);
-    if (writer)
-        dispatch_async(archive_queue(), ^{
-            @autoreleasepool {
-                writer->flush();
-            }
-        });
 }
 
 id<MTLRenderPipelineState> PipelineCache::make_pipeline(MTLRenderPipelineDescriptor *descriptor, NSError **error) {
-    if (archive) {
-        descriptor.binaryArchives = @[archive];
-        id<MTLRenderPipelineState> cached = [impl->device newRenderPipelineStateWithDescriptor:descriptor
-            options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nullptr error:nullptr];
-        if (cached)
-            return cached;
-        descriptor.binaryArchives = nil;
-    }
-
-    id<MTLRenderPipelineState> pipeline = [impl->device newRenderPipelineStateWithDescriptor:descriptor error:error];
-    auto writer = std::atomic_load(&archive_writer);
-    if (pipeline && writer && writer->pending.load(std::memory_order_relaxed) < 8) {
-        writer->pending.fetch_add(1, std::memory_order_relaxed);
-        id<MTLDevice> device = impl->device;
-        dispatch_async(archive_queue(), ^{
-            @autoreleasepool {
-                if (!writer->disk) {
-                    writer->disk = open_archive(device, writer->path);
-                    if (!writer->disk)
-                        writer->disk = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:nullptr];
-                }
-                if ([writer->disk addRenderPipelineFunctionsWithDescriptor:descriptor error:nullptr] && ++writer->dirty >= 24)
-                    writer->flush();
-                writer->pending.fetch_sub(1, std::memory_order_relaxed);
-            }
-        });
-    }
-    return pipeline;
+    return [impl->device newRenderPipelineStateWithDescriptor:descriptor error:error];
 }
 
 static MslShader read_msl(const fs::path &path) {
@@ -677,9 +600,6 @@ id<MTLDepthStencilState> PipelineCache::no_depth_stencil() {
 }
 
 void PipelineCache::cleanup() {
-    save_archive();
-    std::atomic_store(&archive_writer, std::shared_ptr<ArchiveWriter>{});
-    archive = nil;
     archive_initialized = false;
     msl_cache_path.clear();
     pipelines.clear();
