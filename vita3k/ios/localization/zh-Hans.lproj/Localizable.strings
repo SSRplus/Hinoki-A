@@ -1246,3 +1246,5 @@
 "That save state is empty or damaged." = "该即时存档为空或已损坏。";
 "That save state was made by a different version of the 3DS core and can't be loaded." = "该即时存档由其他版本的 3DS 核心创建，无法读取。";
 "Running inside LiveContainer: enable JIT from LiveContainer or StikDebug. For StikDebug, turn on Use LiveContainer's Bundle ID in LiveContainer's settings." = "正在 LiveContainer 中运行：请通过 LiveContainer 或 StikDebug 启用 JIT。使用 StikDebug 时，请在 LiveContainer 的设置中打开“Use LiveContainer's Bundle ID”。";
+"Recompile mode (experimental)" = "重编译模式(实验性)";
+"Runs the version of this game that was recompiled into this app instead of emulating it. It has its own window, controls and menu, no JIT is needed, and closing the game closes Hinoki." = "运行已重编译并内置于此应用的游戏版本,而不是模拟运行。它有自己的窗口、控制和菜单,不需要 JIT,关闭游戏会同时关闭 Hinoki。";

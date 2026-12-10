@@ -78,6 +78,8 @@ add_executable(vita3k MACOSX_BUNDLE
 	ios/ramhelper/protocol.h
 	ios/bridge/vita3k_bridge.cpp
 	ios/bridge/vita3k_bridge.h
+	ios/recomp/recomp.cpp
+	ios/recomp/recomp.h
 	ios/n3ds/n3ds.cpp
 	ios/n3ds/n3ds.h
 	ios/n3ds/ctr_crypto.cpp

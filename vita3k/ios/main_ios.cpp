@@ -30,6 +30,7 @@
 #include "game_extras.h"
 #include "ios_platform.h"
 #include "ios_session.h"
+#include "recomp/recomp.h"
 #include "jit/ios_jit.h"
 #include "ramhelper/ram_helpers.h"
 
@@ -270,6 +271,13 @@ int main(int argc, char *argv[]) {
         const auto app = ios::find_app_by_title_id(title_id);
         if (!app) {
             LOG_ERROR("Requested app {} is not installed", title_id);
+            continue;
+        }
+        // Recompile mode (experimental, per game): the game's recompiled build runs instead of the emulator.
+        // Before the emulator's own set-up (guest memory reservation, crash session, watchdog): the build
+        // reserves its own 4 GiB and has its own window, audio and input. Closing the game ends the app
+        if (ios::recomp::wanted(title_id)) {
+            ios::recomp::run(title_id);
             continue;
         }
         ios::crash::session_started(title_id, app->title);

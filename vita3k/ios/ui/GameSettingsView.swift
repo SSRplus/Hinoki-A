@@ -196,6 +196,7 @@ struct GameSettingsView: View {
     @State private var frameGenerationContinuous = false
     @State private var vertexRealignOff = false
     @State private var pstvChoice = 0
+    @State private var recompMode = false
     @State private var gameFix: GameFixInfo?
     @State private var fixBackupAvailable = false
     @State private var showingShortcutHelp = false
@@ -537,6 +538,19 @@ struct GameSettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            // Only for a game this build of Hinoki carries a recompiled version of (built on CI from the player's own copy)
+            if v3k_nrc_has_game(app.titleId) {
+                Toggle(isOn: Binding(get: { recompMode }, set: { on in
+                    recompMode = on
+                    UserDefaults.standard.set(on, forKey: "v3k.recomp.\(app.titleId)")
+                })) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Recompile mode (experimental)")
+                        Text("Runs the version of this game that was recompiled into this app instead of emulating it. It has its own window, controls and menu, no JIT is needed, and closing the game closes Hinoki.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
         } header: {
             Text("Settings")
         } footer: {
@@ -845,6 +859,7 @@ struct GameSettingsView: View {
         frameGenerationContinuous = FrameGeneration.isContinuous(for: app.titleId)
         vertexRealignOff = UserDefaults.standard.bool(forKey: "v3k.vertexRealignOff.\(app.titleId)")
         pstvChoice = UserDefaults.standard.integer(forKey: "v3k.pstv.\(app.titleId)")
+        recompMode = UserDefaults.standard.bool(forKey: "v3k.recomp.\(app.titleId)")
         if let json = takeString(v3k_game_settings_json(app.titleId)), let data = json.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(GameSettings.self, from: data) {
             settings = decoded

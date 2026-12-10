@@ -124,6 +124,19 @@ else
     echo "No 3DS core to embed: 3DS games won't run in this build"
 fi
 
+# ---- Recompile mode (experimental): a game recompiled ahead of time, built by .ci/build-recomp-ios.sh ----
+# RECOMP_CORE_DIR holds libnativ_recomp.dylib and Recomp/<title id>/ (memory images, launch settings).
+# Hinoki loads the library when the player turns on Recompile mode for that game.
+if [[ -n "${RECOMP_CORE_DIR:-}" && -f "$RECOMP_CORE_DIR/libnativ_recomp.dylib" ]]; then
+    mkdir -p "$app_path/Frameworks"
+    cp "$RECOMP_CORE_DIR/libnativ_recomp.dylib" "$app_path/Frameworks/libnativ_recomp.dylib"
+    rm -rf "$app_path/Recomp"
+    cp -R "$RECOMP_CORE_DIR/Recomp" "$app_path/Recomp"
+    echo "Embedded a recompiled game ($(du -h "$RECOMP_CORE_DIR/libnativ_recomp.dylib" | cut -f1) library, $(du -sh "$app_path/Recomp" | cut -f1) data)"
+else
+    echo "No recompiled game to embed"
+fi
+
 # ---- App icon: Hinoki ----
 icon_work="$(mktemp -d)"
 plist="$app_path/Info.plist"

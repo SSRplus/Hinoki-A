@@ -1241,3 +1241,5 @@
 "That save state is empty or damaged." = "Esse estado salvo está vazio ou danificado.";
 "That save state was made by a different version of the 3DS core and can't be loaded." = "Esse estado salvo foi criado por outra versão do núcleo de 3DS e não pode ser carregado.";
 "Running inside LiveContainer: enable JIT from LiveContainer or StikDebug. For StikDebug, turn on Use LiveContainer's Bundle ID in LiveContainer's settings." = "Rodando dentro do LiveContainer: ative o JIT pelo LiveContainer ou pelo StikDebug. Para o StikDebug, ative Use LiveContainer's Bundle ID nos ajustes do LiveContainer.";
+"Recompile mode (experimental)" = "Modo recompilado (experimental)";
+"Runs the version of this game that was recompiled into this app instead of emulating it. It has its own window, controls and menu, no JIT is needed, and closing the game closes Hinoki." = "Executa a versão deste jogo recompilada dentro deste app em vez de emulá-lo. Tem janela, controles e menu próprios, não precisa de JIT, e fechar o jogo fecha o Hinoki.";

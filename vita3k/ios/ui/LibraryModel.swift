@@ -343,6 +343,9 @@ final class LibraryModel: ObservableObject {
             N3DSLauncher.launch(app, model: self)
             return
         }
+        // Recompile mode (experimental, per game): the app runs the game's recompiled build instead of the emulator
+        let recompMode = v3k_nrc_has_game(app.titleId) && UserDefaults.standard.bool(forKey: "v3k.recomp.\(app.titleId)")
+        setenv("HINOKI_RECOMP_GAME", recompMode ? app.titleId : "", 1)
         // Fast CPU: the game fixes list can turn it off (or on) for a game
         // Fast CPU's flags change nothing on the iPhone's JIT backend (arm64): only a game fix still sets them,
         // a value left from the removed setting no longer does

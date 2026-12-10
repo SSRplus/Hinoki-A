@@ -1,0 +1,3 @@
+_nrc_api_version
+_nrc_title_id
+_nrc_run
