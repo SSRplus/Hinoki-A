@@ -2315,6 +2315,11 @@ id<MTLTexture> RendererMetal::NextFrameGenerationColor() {
     std::shared_ptr<DisplayPacer> pacer = fg_pacer;
     for (u32 tries = 0; tries < FG_COLORS; ++tries) {
         fg_color_index = (fg_color_index + 1) % FG_COLORS;
+        // Never the previous real picture: MetalFX frame interpolation reads it as its other input.
+        // Taking the next one in turn never reached it, skipping busy ones can.
+        if (static_cast<int>(fg_color_index) == fg_prev_color) {
+            continue;
+        }
         const id<MTLTexture> candidate = fg_color[fg_color_index];
         if (!pacer) {
             break;
@@ -2327,6 +2332,10 @@ id<MTLTexture> RendererMetal::NextFrameGenerationColor() {
         if (!in_use) {
             break;
         }
+    }
+    if (static_cast<int>(fg_color_index) == fg_prev_color) {
+        // All of them busy: the oldest other one rather than the interpolation's input
+        fg_color_index = (fg_color_index + 1) % FG_COLORS;
     }
     return fg_color[fg_color_index];
 }
