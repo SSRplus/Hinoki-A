@@ -74,7 +74,6 @@ MslShader translate_to_msl(const std::vector<uint32_t> &spirv, bool is_vertex, b
         options.enable_point_size_default = point_size;
         options.default_point_size = 1.0f;
         options.enable_decoration_binding = false;
-        options.invariant_float_math = true;
         compiler.set_msl_options(options);
 
         // Vulkan's clip space has y down, Metal's y up: flip it in the vertex function (as MoltenVK does)
