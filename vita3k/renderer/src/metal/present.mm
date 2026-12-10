@@ -179,7 +179,7 @@ static id<MTLTexture> upscale(MetalStateImpl &impl, id<MTLCommandBuffer> command
     return nil;
 }
 
-void present_frame(MetalState &state, DisplayState &display, MemState &mem) {
+static void present_frame_impl(MetalState &state, DisplayState &display, MemState &mem) {
     MetalStateImpl &impl = *state.impl;
     Presenter &presenter = impl.presenter;
     if (!presenter.layer || !presenter.pipeline)
@@ -355,7 +355,7 @@ void present_frame(MetalState &state, DisplayState &display, MemState &mem) {
     [command_buffer commit];
 }
 
-std::vector<uint32_t> dump_picture(MetalState &state, DisplayState &display, uint32_t &width, uint32_t &height) {
+static std::vector<uint32_t> dump_picture_impl(MetalState &state, DisplayState &display, uint32_t &width, uint32_t &height) {
     MetalStateImpl &impl = *state.impl;
     DisplayFrameInfo frame;
     {
@@ -391,6 +391,20 @@ std::vector<uint32_t> dump_picture(MetalState &state, DisplayState &display, uin
     std::vector<uint32_t> pixels(static_cast<size_t>(width) * height);
     [target getBytes:pixels.data() bytesPerRow:width * 4 fromRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0];
     return pixels;
+}
+
+void present_frame(MetalState &state, DisplayState &display, MemState &mem) {
+    // the render thread has no autorelease pool of its own: one per call, or Metal's objects pile up
+    @autoreleasepool {
+        present_frame_impl(state, display, mem);
+    }
+}
+
+std::vector<uint32_t> dump_picture(MetalState &state, DisplayState &display, uint32_t &width, uint32_t &height) {
+    // the render thread has no autorelease pool of its own: one per call, or Metal's objects pile up
+    @autoreleasepool {
+        return dump_picture_impl(state, display, width, height);
+    }
 }
 
 } // namespace renderer::metal

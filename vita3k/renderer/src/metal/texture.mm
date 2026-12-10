@@ -353,7 +353,7 @@ void MetalTextureCache::import_configure_impl(SceGxmTextureBaseFormat base_forma
 
 // ---------------------------------------------------------------- binding
 
-void sync_texture(MetalContext &context, MemState &mem, std::size_t index, SceGxmTexture texture, const Config &config) {
+static void sync_texture_impl(MetalContext &context, MemState &mem, std::size_t index, SceGxmTexture texture, const Config &config) {
     MetalContextImpl &ctx = *context.impl;
     MetalStateImpl &impl = ctx.impl();
     MetalTextureCache &cache = context.state.texture_cache;
@@ -404,6 +404,13 @@ void sync_texture(MetalContext &context, MemState &mem, std::size_t index, SceGx
     } else {
         ctx.fragment_textures[unit] = view;
         ctx.fragment_samplers[unit] = sampler;
+    }
+}
+
+void sync_texture(MetalContext &context, MemState &mem, std::size_t index, SceGxmTexture texture, const Config &config) {
+    // the render thread has no autorelease pool of its own: one per call, or Metal's objects pile up
+    @autoreleasepool {
+        sync_texture_impl(context, mem, index, texture, config);
     }
 }
 

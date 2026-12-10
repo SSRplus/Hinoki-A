@@ -41,7 +41,7 @@ static id<MTLTexture> make_target_texture(id<MTLDevice> device, MTLPixelFormat f
     return texture;
 }
 
-void set_context(MetalContext &context, MemState &mem, MetalRenderTarget *rt, const FeatureState &features) {
+static void set_context_impl(MetalContext &context, MemState &mem, MetalRenderTarget *rt, const FeatureState &features) {
     MetalContextImpl &ctx = *context.impl;
     MetalStateImpl &impl = ctx.impl();
 
@@ -195,7 +195,7 @@ void MetalContextImpl::end_pass() {
     encoder = nil;
 }
 
-void end_scene(MetalContext &context) {
+static void end_scene_impl(MetalContext &context) {
     MetalContextImpl &ctx = *context.impl;
     if (!ctx.command_buffer)
         return;
@@ -364,7 +364,7 @@ static float widescreen_scale(const MetalContext &context, float screen_width, f
     return 1.0f;
 }
 
-void draw(MetalContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
+static void draw_impl(MetalContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
     Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config, int32_t base_vertex) {
     MetalContextImpl &ctx = *context.impl;
     MetalStateImpl &impl = ctx.impl();
@@ -666,6 +666,28 @@ void draw(MetalContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat for
                         baseVertex:base_vertex
                       baseInstance:0];
     clear_streams(record);
+}
+
+void set_context(MetalContext &context, MemState &mem, MetalRenderTarget *rt, const FeatureState &features) {
+    // the render thread has no autorelease pool of its own: one per call, or Metal's objects pile up
+    @autoreleasepool {
+        set_context_impl(context, mem, rt, features);
+    }
+}
+
+void end_scene(MetalContext &context) {
+    // the render thread has no autorelease pool of its own: one per call, or Metal's objects pile up
+    @autoreleasepool {
+        end_scene_impl(context);
+    }
+}
+
+void draw(MetalContext &context, SceGxmPrimitiveType type, SceGxmIndexFormat format,
+    Ptr<void> indices, size_t count, uint32_t instance_count, MemState &mem, const Config &config, int32_t base_vertex) {
+    // the render thread has no autorelease pool of its own: one per call, or Metal's objects pile up
+    @autoreleasepool {
+        draw_impl(context, type, format, indices, count, instance_count, mem, config, base_vertex);
+    }
 }
 
 } // namespace renderer::metal
