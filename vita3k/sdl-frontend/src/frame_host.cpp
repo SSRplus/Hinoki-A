@@ -21,6 +21,10 @@
 
 #include <SDL3/SDL_vulkan.h>
 
+#ifdef __APPLE__
+#include <SDL3/SDL_metal.h>
+#endif
+
 #ifdef __ANDROID__
 #include <renderer/vulkan/screen_renderer.h>
 #endif
@@ -110,6 +114,22 @@ std::vector<std::string> FrameHost::font_dirs() const {
 #endif
 }
 
+void *FrameHost::metal_layer() const {
+#ifdef __APPLE__
+    if (!window)
+        return nullptr;
+    if (!metal_view)
+        metal_view = SDL_Metal_CreateView(window);
+    if (!metal_view) {
+        LOG_ERROR("SDL_Metal_CreateView failed: {}", SDL_GetError());
+        return nullptr;
+    }
+    return SDL_Metal_GetLayer(static_cast<SDL_MetalView>(metal_view));
+#else
+    return nullptr;
+#endif
+}
+
 void *FrameHost::get_proc_address(const char *name) const {
     return reinterpret_cast<void *>(SDL_GL_GetProcAddress(name));
 }
@@ -138,6 +158,12 @@ void FrameHost::prepare_for_render_thread() {
 }
 
 void FrameHost::destroy_render_context() {
+#ifdef __APPLE__
+    if (metal_view) {
+        SDL_Metal_DestroyView(static_cast<SDL_MetalView>(metal_view));
+        metal_view = nullptr;
+    }
+#endif
     if (!gl_context || !*gl_context)
         return;
 

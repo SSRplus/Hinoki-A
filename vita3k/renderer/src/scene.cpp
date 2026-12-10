@@ -26,6 +26,9 @@
 #include <renderer/gl/types.h>
 
 #include <renderer/vulkan/functions.h>
+#if defined(VITA3K_HAS_METAL)
+#include <renderer/metal/functions.h>
+#endif
 
 #include <config/state.h>
 #include <util/log.h>
@@ -100,6 +103,12 @@ COMMAND(handle_set_context) {
         vulkan::set_context(*reinterpret_cast<vulkan::VKContext *>(render_context), mem, reinterpret_cast<vulkan::VKRenderTarget *>(rt), features);
         break;
 
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::set_context(*static_cast<metal::MetalContext *>(render_context), mem, static_cast<metal::MetalRenderTarget *>(rt), features);
+        break;
+#endif
+
     default:
         REPORT_MISSING(renderer.current_backend);
         break;
@@ -143,6 +152,10 @@ COMMAND(handle_sync_surface_data) {
         if (context->is_recording)
             context->stop_recording(vertex_notification, fragment_notification);
     }
+#if defined(VITA3K_HAS_METAL)
+    if (renderer.current_backend == Backend::Metal)
+        metal::end_scene(*static_cast<metal::MetalContext *>(render_context));
+#endif
 
     SceGxmColorSurface *surface = &render_context->record.color_surface;
     if (helper.cmd->status) {
@@ -158,7 +171,7 @@ COMMAND(handle_sync_surface_data) {
     if (renderer.current_backend == Backend::OpenGL && static_cast<int>(renderer.res_multiplier * 4.0f) % 4 != 0)
         renderer.disable_surface_sync = true;
 
-    if (renderer.disable_surface_sync || renderer.current_backend == Backend::Vulkan) {
+    if (renderer.disable_surface_sync || renderer.current_backend != Backend::OpenGL) {
         if (helper.cmd->status) {
             complete_command(renderer, helper, 0);
         }
@@ -187,11 +200,7 @@ COMMAND(handle_sync_surface_data) {
         }
         break;
 
-    case Backend::Vulkan:
-        break;
-
     default:
-        REPORT_MISSING(renderer.current_backend);
         break;
     }
 
@@ -220,6 +229,10 @@ COMMAND(handle_mid_scene_flush) {
     TRACY_FUNC_COMMANDS(handle_mid_scene_flush);
 
     if (!renderer.features.enable_memory_mapping) {
+#if defined(VITA3K_HAS_METAL)
+        if (renderer.current_backend == Backend::Metal && render_context)
+            metal::mid_scene_flush(*static_cast<metal::MetalContext *>(render_context));
+#endif
         // handle it like a simple notification
         cmd_handle_notification(renderer, mem, config, helper, features, render_context);
         return;
@@ -262,6 +275,10 @@ COMMAND(handle_draw) {
         record.skip_color_output = skip_color_output;
         if (renderer.current_backend == Backend::Vulkan)
             vulkan::refresh_pipeline(*reinterpret_cast<vulkan::VKContext *>(render_context));
+#if defined(VITA3K_HAS_METAL)
+        if (renderer.current_backend == Backend::Metal)
+            metal::refresh_pipeline(*static_cast<metal::MetalContext *>(render_context));
+#endif
     }
 
     switch (renderer.current_backend) {
@@ -274,6 +291,13 @@ COMMAND(handle_draw) {
         vulkan::draw(*reinterpret_cast<vulkan::VKContext *>(render_context), type, format, indices.cast<void>(),
             count, instance_count, mem, config, base_vertex);
         break;
+
+#if defined(VITA3K_HAS_METAL)
+    case Backend::Metal:
+        metal::draw(*static_cast<metal::MetalContext *>(render_context), type, format, indices.cast<void>(),
+            count, instance_count, mem, config, base_vertex);
+        break;
+#endif
 
     default:
         REPORT_MISSING(renderer.current_backend);

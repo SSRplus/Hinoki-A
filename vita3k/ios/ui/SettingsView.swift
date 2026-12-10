@@ -728,6 +728,7 @@ struct MultiplayerSection: View {
 
 struct EmulationSections: View {
     @EnvironmentObject var model: LibraryModel
+    @AppStorage(Renderer.globalKey) private var renderer = "vulkan"
     @AppStorage("v3k.keepCool") private var keepCool = true
     @AppStorage("v3k.nativeTextures") private var nativeTextures = true
     @State private var confirmClearShaders = false
@@ -757,6 +758,12 @@ struct EmulationSections: View {
         }
 
         Section("Graphics") {
+            Picker(selection: $renderer) {
+                Text("Vulkan (MoltenVK)").tag("vulkan")
+                Text("Metal (experimental)").tag("metal")
+            } label: {
+                described("Renderer", Renderer.note)
+            }
             Picker(selection: binding(\.screenFilter) { model.setString("screen-filter", $0) }) {
                 ForEach(filters, id: \.self) { Text($0).tag($0) }
             } label: {

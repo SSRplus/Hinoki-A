@@ -196,6 +196,7 @@ struct GameSettingsView: View {
     @State private var frameGenerationContinuous = false
     @State private var vertexRealignOff = false
     @State private var pstvChoice = 0
+    @State private var rendererChoice = ""
     @State private var gameFix: GameFixInfo?
     @State private var fixBackupAvailable = false
     @State private var showingShortcutHelp = false
@@ -523,6 +524,20 @@ struct GameSettingsView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Picker(selection: Binding(get: { rendererChoice }, set: { v in
+                rendererChoice = v
+                UserDefaults.standard.set(v, forKey: "v3k.renderer.\(app.titleId)")
+            })) {
+                Text("Same as Settings").tag("")
+                Text("Vulkan (MoltenVK)").tag("vulkan")
+                Text("Metal (experimental)").tag("metal")
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Renderer")
+                    Text(Renderer.note)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Picker(selection: Binding(get: { pstvChoice }, set: { v in
                 pstvChoice = v
                 UserDefaults.standard.set(v, forKey: "v3k.pstv.\(app.titleId)")
@@ -845,6 +860,7 @@ struct GameSettingsView: View {
         frameGenerationContinuous = FrameGeneration.isContinuous(for: app.titleId)
         vertexRealignOff = UserDefaults.standard.bool(forKey: "v3k.vertexRealignOff.\(app.titleId)")
         pstvChoice = UserDefaults.standard.integer(forKey: "v3k.pstv.\(app.titleId)")
+        rendererChoice = UserDefaults.standard.string(forKey: "v3k.renderer.\(app.titleId)") ?? ""
         if let json = takeString(v3k_game_settings_json(app.titleId)), let data = json.data(using: .utf8),
            let decoded = try? JSONDecoder().decode(GameSettings.self, from: data) {
             settings = decoded

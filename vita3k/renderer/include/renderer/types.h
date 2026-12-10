@@ -48,7 +48,9 @@ struct UniformSetRequest {
 
 enum class Backend : uint32_t {
     OpenGL,
-    Vulkan
+    Vulkan,
+    // Apple only: a native Metal renderer (renderer/metal), next to Vulkan through MoltenVK
+    Metal
 };
 
 enum class GXMState : std::uint16_t {
