@@ -200,6 +200,48 @@ static spv::Id get_type_array(spv::Builder &b, const Input &input) {
     return param_id;
 }
 
+static bool requested_format_packs_integer(const SceGxmOutputRegisterFormat format, DataType &packed) {
+    switch (format) {
+    case SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4:
+        packed = DataType::UINT8;
+        return true;
+    case SCE_GXM_OUTPUT_REGISTER_FORMAT_CHAR4:
+        packed = DataType::INT8;
+        return true;
+    case SCE_GXM_OUTPUT_REGISTER_FORMAT_USHORT2:
+        packed = DataType::UINT16;
+        return true;
+    case SCE_GXM_OUTPUT_REGISTER_FORMAT_SHORT2:
+        packed = DataType::INT16;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static DataType fragment_output_register_type(const SceGxmProgram &program, const Hints *hints, DataType *declared_out = nullptr) {
+    DataType declared = std::get<0>(shader::get_parameter_type_store_and_name(program.get_fragment_output_type()));
+    if (declared == DataType::INT32 || declared == DataType::UINT32)
+        declared = DataType::F32;
+    if (declared_out)
+        *declared_out = declared;
+
+    const SceGxmOutputRegisterFormat requested = hints ? hints->output_register_format : SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED;
+    DataType type = declared;
+    DataType packed = declared;
+    // only a native-color program that doesn't convert by itself leaves the requested packed format in o0
+    if (program.is_native_color() && !program.writes_output_in_declared_format() && is_float_data_type(declared) && requested_format_packs_integer(requested, packed))
+        type = packed;
+
+    return type;
+}
+
+// true when the decode differs from the declared type, i.e. the run-time o0 layout flag is needed
+static bool fragment_output_uses_requested_format(const SceGxmProgram &program, const Hints *hints) {
+    DataType declared = DataType::F32;
+    return fragment_output_register_type(program, hints, &declared) != declared;
+}
+
 static spv::Id get_param_type(spv::Builder &b, const Input &input) {
     switch (input.generic_type) {
     case GenericType::SCALER:
@@ -631,6 +673,39 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             const auto size = ((descriptor->size >> 6) & 3) + 1;
             tex_query_info.dest_offset = pa_offset;
 
+            // Don't let the query write past those registers: the texture's own component count can be larger
+            // and would overwrite the iterators (vertex colours, light terms) that follow. From Vita3K-Plus
+            {
+                const DataType effective_store_type = (store_type == DataType::UNK) ? tex_query_info.component_type : store_type;
+                uint32_t components_per_register = 0;
+                switch (effective_store_type) {
+                case DataType::F32:
+                case DataType::UINT32:
+                case DataType::INT32:
+                    components_per_register = 1;
+                    break;
+                case DataType::F16:
+                case DataType::UINT16:
+                case DataType::INT16:
+                    components_per_register = 2;
+                    break;
+                case DataType::UINT8:
+                case DataType::INT8:
+                case DataType::C10:
+                    components_per_register = 4;
+                    break;
+                default:
+                    break;
+                }
+                if (components_per_register != 0) {
+                    const uint32_t from_regs = static_cast<uint32_t>(size) * components_per_register;
+                    if ((descriptor->component_info & 0x40) != 0x40)
+                        tex_query_info.store_component_count = static_cast<uint8_t>(std::min(from_regs, num_component));
+                    else if (tex_query_info.component_count > from_regs)
+                        tex_query_info.store_component_count = static_cast<uint8_t>(from_regs);
+                }
+            }
+
             tex_query_info.coord_index = tex_coord_index;
             tex_query_info.prod_pos = prod_pos;
             tex_query_info.sampler_index = sampler_resource_index;
@@ -654,6 +729,8 @@ static void create_fragment_inputs(spv::Builder &b, SpirvShaderParameters &param
             pa_offset += size;
         }
     }
+
+    parameters.frag_input_pa_regs = pa_offset;
 
     static constexpr std::uint32_t TEXCOORD_BASE_LOCATION = 4;
 
@@ -1619,10 +1696,8 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
     color_val_operand.bank = program.is_native_color() ? RegisterBank::OUTPUT : RegisterBank::PRIMATTR;
     color_val_operand.num = 0;
     color_val_operand.swizzle = SWIZZLE_CHANNEL_4_DEFAULT;
-    color_val_operand.type = std::get<0>(shader::get_parameter_type_store_and_name(param_type));
-    // if the shader tries to write a INT32 or UINT32, it means the raw content
-    if (color_val_operand.type == DataType::INT32 || color_val_operand.type == DataType::UINT32)
-        color_val_operand.type = DataType::F32;
+    DataType declared_output_type = DataType::F32;
+    color_val_operand.type = fragment_output_register_type(program, translate_state.hints, &declared_output_type);
 
     // if the output component count is greater than the surface component count,
     // it means we must pack multiple components (with lower precision) into one of the surface component
@@ -1630,6 +1705,8 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
     if (gxm::get_base_format(translate_state.hints->color_format) == SCE_GXM_COLOR_BASE_FORMAT_F32F32 && vertex_varyings_ptr->output_comp_count > 2) {
         if (color_val_operand.type == DataType::F16)
             color_val_operand.type = DataType::F32;
+        if (declared_output_type == DataType::F16)
+            declared_output_type = DataType::F32;
     }
 
     spv::Decoration precision = get_data_type_size(color_val_operand.type) < 4 ? spv::DecorationRelaxedPrecision : spv::NoPrecision;
@@ -1651,6 +1728,17 @@ static spv::Function *make_frag_finalize_function(spv::Builder &b, const SpirvSh
 
     if (!is_float_data_type(color_val_operand.type))
         color = utils::convert_to_float(b, utils, color, color_val_operand.type, true);
+
+    if (parameters.frag_output_holds_declared_type != 0 && color_val_operand.type != declared_output_type) {
+        Operand declared_operand = color_val_operand;
+        declared_operand.type = declared_output_type;
+        spv::Id declared_color = utils::load(b, parameters, utils, features, declared_operand, 0xF, reg_off);
+        if (!is_float_data_type(declared_output_type))
+            declared_color = utils::convert_to_float(b, utils, declared_color, declared_output_type, true);
+        const spv::Id holds_declared = b.createLoad(parameters.frag_output_holds_declared_type, spv::NoPrecision);
+        const spv::Id holds_declared4 = b.createCompositeConstruct(b.makeVectorType(b.makeBoolType(), 4), { holds_declared, holds_declared, holds_declared, holds_declared });
+        color = b.createTriOp(spv::OpSelect, b.getTypeId(color), holds_declared4, declared_color, color);
+    }
 
     // A one-channel surface (U8_A, F16_G...) keeps a component other than the first one, but the Vulkan
     // image holds a single red channel: move the wanted component there. From Vita3K-Plus (nckstwrt)
@@ -2162,6 +2250,9 @@ static SpirvCode convert_gxp_to_spirv_impl(const SceGxmProgram &program, const s
 
     // Generate parameters
     SpirvShaderParameters parameters = create_parameters(b, program, utils, features, translation_state, program_type, texture_queries);
+
+    if (program.is_fragment() && translation_state.hints && fragment_output_uses_requested_format(program, translation_state.hints))
+        parameters.frag_output_holds_declared_type = b.createVariable(spv::NoPrecision, spv::StorageClassPrivate, b.makeBoolType(), "o0_holds_declared_type", b.makeBoolConstant(false));
 
     if (!translation_state.is_maskupdate) {
         if (program.is_fragment()) {

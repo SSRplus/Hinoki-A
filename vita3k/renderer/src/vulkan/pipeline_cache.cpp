@@ -769,6 +769,10 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
     const bool channel_variant = one_channel_source > 0;
     if (channel_variant)
         hash[9] ^= static_cast<uint8_t>(0xC0 + one_channel_source);
+    // likewise a native-color program patched for a non-declared output register format
+    const bool format_variant = !is_vertex && program->is_native_color() && hints.output_register_format != SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED;
+    if (format_variant)
+        hash[11] ^= static_cast<uint8_t>(0x80 + hints.output_register_format);
 
     const vk::SpecializationInfo *spec_info = nullptr;
     if (!is_vertex && !masked_fetch && state.features.should_use_shader_interlock() && program->is_frag_color_used()) {
@@ -799,7 +803,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
 
     const bool listed = manifest_lists(state, shaders_mutex, program_hash);
 
-    if (*shader_module == shader_compiling && !masked_fetch && !split_stores && !channel_variant && listed) {
+    if (*shader_module == shader_compiling && !masked_fetch && !split_stores && !channel_variant && !format_variant && listed) {
         precompile_shader(hash, false);
     }
 
@@ -826,6 +830,8 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
         version += hints.vertex_store_pass ? "-vstore" : "-vnostore";
     if (channel_variant)
         version += fmt::format("-c{}", one_channel_source);
+    if (format_variant)
+        version += fmt::format("-r{}", static_cast<uint32_t>(hints.output_register_format));
     shader::usse::SpirvCode source = load_spirv_shader(*program, features, true, hints, maskupdate, state.shaders_path, state.shaders_log_path, version, listed);
 
     vk::ShaderModuleCreateInfo shader_info{
@@ -834,7 +840,7 @@ vk::PipelineShaderStageCreateInfo PipelineCache::retrieve_shader(const SceGxmPro
     };
 
     *shader_module = state.device.createShaderModule(shader_info);
-    if (!masked_fetch && !split_stores && !channel_variant) {
+    if (!masked_fetch && !split_stores && !channel_variant && !format_variant) {
         std::lock_guard<std::mutex> guard(shaders_mutex);
         // Save shader cache hashes
         // vertex and fragment shaders are not linked together so no need to associate them
@@ -1495,7 +1501,8 @@ vk::Pipeline PipelineCache::compile_pipeline(SceGxmPrimitiveType type, vk::Rende
     std::memset(&desc, 0, sizeof(desc));
     bool warmable = !hints.masked_framebuffer_fetch && !store_pass && !shader::splits_vertex_stores(*vertex_program_gxm.program.get(mem), state.features)
         && vertex_input.vertexBindingDescriptionCount <= std::size(desc.bindings) && vertex_input.vertexAttributeDescriptionCount <= std::size(desc.attributes)
-        && color_blending.attachmentCount == 1;
+        && color_blending.attachmentCount == 1
+        && fragment_program_gxm.renderer_data->output_register_format == SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED;
     if (warmable) {
         std::lock_guard<std::mutex> guard(render_pass_info_mutex);
         const auto found = render_pass_info.find(static_cast<VkRenderPass>(render_pass));
@@ -1589,6 +1596,7 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
     const VKFragmentProgram &fragment_program = *reinterpret_cast<VKFragmentProgram *>(
         fragment_program_gxm.renderer_data.get());
     key ^= fragment_program.blending_hash;
+    key ^= static_cast<uint64_t>(fragment_program_gxm.renderer_data->output_register_format) * 0xC2B2AE3D27D4EB4FULL;
 
     // add the hash of the attribute and stream layout
     SceGxmVertexProgram &vertex_program_gxm = *record.vertex_program.get(mem);
@@ -1662,6 +1670,7 @@ vk::Pipeline PipelineCache::retrieve_pipeline(VKContext &context, SceGxmPrimitiv
     context.shader_hints.color_format = record.color_surface.colorFormat;
     context.shader_hints.attributes = &vertex_program_gxm.attributes;
     context.shader_hints.vertex_store_pass = vertex_store_pass;
+    context.shader_hints.output_register_format = fragment_program_gxm.renderer_data->output_register_format;
 
     // note: the flag can_use_deferred_compilation is not considered here because it causes way too many false positives
 #ifdef __APPLE__

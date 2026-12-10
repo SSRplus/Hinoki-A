@@ -593,8 +593,12 @@ bool USSETranslatorVisitor::i32mad2(
         inst.opr.src2.flags |= RegisterFlags::Negative;
     }
 
-    // count is a repeat count, as for the other integer ops: run count + 1 times with the operands
-    // stepped by the last SMLSI increments. Unity's GPU skinning builds store addresses this way.
+    // SMLSI repeat slots: src0/src1/src2/dest are indices 0/1/2/3 in repeat_increase.
+    inst.opr.src0.index = 0;
+    inst.opr.src1.index = 1;
+    inst.opr.src2.index = 2;
+    inst.opr.dest.index = 3;
+
     set_repeat_multiplier(1, 1, 1, 1);
 
     BEGIN_REPEAT(count)

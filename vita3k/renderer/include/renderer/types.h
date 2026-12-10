@@ -209,6 +209,8 @@ struct ShaderProgram {
 };
 
 struct FragmentProgram : ShaderProgram {
+    // output register format given to sceGxmShaderPatcherCreateFragmentProgram
+    SceGxmOutputRegisterFormat output_register_format = SCE_GXM_OUTPUT_REGISTER_FORMAT_DECLARED;
 };
 
 struct VertexProgram : ShaderProgram {
