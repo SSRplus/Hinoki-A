@@ -631,5 +631,5 @@ enum Renderer {
         return defaults.string(forKey: globalKey) == "metal" ? "metal" : "vulkan"
     }
 
-    static let note = "Vulkan runs through MoltenVK and supports every feature. Metal draws natively, without MoltenVK in between, and is experimental: frame generation and MetalFX work, the GXM mask and occlusion queries not yet, and some effects may be missing. Applies from the next game launch."
+    static let note = "Vulkan runs through MoltenVK and supports every feature. Metal draws natively, without MoltenVK in between, and is experimental: frame generation and MetalFX work, the GXM mask not yet, and some effects may be missing. Applies from the next game launch."
 }

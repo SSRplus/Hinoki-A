@@ -622,6 +622,10 @@ COMMAND_SET_STATE(visibility_buffer) {
     if (renderer.current_backend == Backend::Vulkan) {
         vulkan::sync_visibility_buffer(*reinterpret_cast<vulkan::VKContext *>(render_context), buffer, stride);
     }
+#if defined(VITA3K_HAS_METAL)
+    if (renderer.current_backend == Backend::Metal)
+        metal::sync_visibility_buffer(*static_cast<metal::MetalContext *>(render_context), buffer, stride);
+#endif
 }
 
 COMMAND_SET_STATE(visibility_index) {
@@ -633,6 +637,10 @@ COMMAND_SET_STATE(visibility_index) {
     if (renderer.current_backend == Backend::Vulkan) {
         vulkan::sync_visibility_index(*reinterpret_cast<vulkan::VKContext *>(render_context), enable, index, is_increment);
     }
+#if defined(VITA3K_HAS_METAL)
+    if (renderer.current_backend == Backend::Metal)
+        metal::sync_visibility_index(*static_cast<metal::MetalContext *>(render_context), enable, index, is_increment);
+#endif
 }
 
 COMMAND(handle_set_state) {

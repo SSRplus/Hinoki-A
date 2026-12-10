@@ -176,6 +176,13 @@ void MetalContextImpl::begin_pass() {
 
     pass.renderTargetWidth = target_width;
     pass.renderTargetHeight = target_height;
+    pass_counts_samples = false;
+    if (visibility_address) {
+        if (!visibility_results)
+            visibility_results = [impl().device newBufferWithLength:VISIBILITY_SLOTS * 8 options:MTLResourceStorageModeShared];
+        pass.visibilityResultBuffer = visibility_results;
+        pass_counts_samples = visibility_results != nil;
+    }
 
     encoder = [command_buffer renderCommandEncoderWithDescriptor:pass];
     // later passes of the same scene carry on from this one
@@ -214,6 +221,27 @@ static void end_scene_impl(MetalContext &context) {
     }
     impl.transient.attach(ctx.command_buffer);
     [ctx.command_buffer commit];
+    if (!ctx.visibility_slots.empty()) {
+        // the game reads the counts once the scene is done: wait for the GPU, then write them as the
+        // Vulkan renderer's reduction does (increment: the samples add up; set: 1 once any is visible)
+        [ctx.command_buffer waitUntilCompleted];
+        const uint64_t *counts = static_cast<const uint64_t *>(ctx.visibility_results.contents);
+        std::map<Address, uint32_t> values;
+        for (size_t slot = 0; slot < ctx.visibility_slots.size(); slot++) {
+            const MetalContextImpl::VisibilitySlot &query = ctx.visibility_slots[slot];
+            uint32_t &value = values[query.word];
+            const uint32_t samples = static_cast<uint32_t>(std::min<uint64_t>(counts[slot], UINT32_MAX));
+            if (query.increment)
+                value += samples;
+            else if (samples)
+                value = 1;
+        }
+        for (const auto &[word, value] : values) {
+            if (uint32_t *target = Ptr<uint32_t>(word).get(context.mem))
+                *target = value;
+        }
+        ctx.visibility_slots.clear();
+    }
     ctx.command_buffer = nil;
 
     MetalRenderTarget *rt = ctx.render_target;
@@ -291,6 +319,27 @@ void sync_viewport_real(MetalContext &context, float xOffset, float yOffset, flo
 
 void refresh_pipeline(MetalContext &context) {
     context.impl->refresh_pipeline = true;
+}
+
+void sync_visibility_buffer(MetalContext &context, Ptr<uint32_t> buffer, uint32_t stride) {
+    MetalContextImpl &ctx = *context.impl;
+    ctx.visibility_address = buffer.address();
+    ctx.visibility_words = stride / sizeof(uint32_t);
+    if (ctx.visibility_address && ctx.encoder && !ctx.pass_counts_samples) {
+        // the render pass needs the result buffer from its start: the next pass gets it
+        ctx.end_pass();
+    }
+}
+
+void sync_visibility_index(MetalContext &context, bool enable, uint32_t index, bool is_increment) {
+    MetalContextImpl &ctx = *context.impl;
+    if (enable && ctx.visibility_words && index >= ctx.visibility_words) {
+        // Killzone sets 0xDEADBEEF: a marker for "no query" (see the Vulkan renderer)
+        LOG_WARN_ONCE("Using visibility index {} which is too big for the buffer: no query for these draws", index);
+        enable = false;
+    }
+    ctx.visibility_index = enable ? static_cast<int64_t>(index) : -1;
+    ctx.visibility_increment = is_increment;
 }
 
 // ---------------------------------------------------------------- uniforms
@@ -655,6 +704,17 @@ static void draw_impl(MetalContext &context, SceGxmPrimitiveType type, SceGxmInd
             const Allocation empty = impl.transient.allocate(64);
             [encoder setVertexBuffer:empty.buffer offset:empty.offset atIndex:FIRST_TRANSLATED_BINDING + t];
         }
+    }
+
+    // visibility query: this draw counts its samples into a slot of its own
+    if (ctx.pass_counts_samples && ctx.visibility_address && ctx.visibility_index >= 0
+        && ctx.visibility_slots.size() < MetalContextImpl::VISIBILITY_SLOTS) {
+        const size_t slot = ctx.visibility_slots.size();
+        static_cast<uint64_t *>(ctx.visibility_results.contents)[slot] = 0;
+        ctx.visibility_slots.push_back({ static_cast<Address>(ctx.visibility_address + ctx.visibility_index * 4), ctx.visibility_increment });
+        [encoder setVisibilityResultMode:MTLVisibilityResultModeCounting offset:slot * 8];
+    } else if (ctx.pass_counts_samples) {
+        [encoder setVisibilityResultMode:MTLVisibilityResultModeDisabled offset:0];
     }
 
     [encoder drawIndexedPrimitives:to_primitive(type)

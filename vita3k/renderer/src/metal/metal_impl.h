@@ -429,6 +429,22 @@ struct MetalContextImpl {
     std::vector<uint8_t> scratch_indices;
     std::vector<uint8_t> scratch_stream;
 
+    // visibility queries: the game's buffer (and its size in words), the query in use
+    Address visibility_address = 0;
+    uint32_t visibility_words = 0;
+    int64_t visibility_index = -1;
+    bool visibility_increment = true;
+    // one slot of 8 bytes per draw that counts samples, in the scene's order
+    static constexpr uint32_t VISIBILITY_SLOTS = 8192;
+    id<MTLBuffer> visibility_results = nil;
+    struct VisibilitySlot {
+        Address word;
+        bool increment;
+    };
+    std::vector<VisibilitySlot> visibility_slots;
+    // the render pass under way has the result buffer
+    bool pass_counts_samples = false;
+
     explicit MetalContextImpl(MetalState &state)
         : state(state) {}
 

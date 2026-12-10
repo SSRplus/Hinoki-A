@@ -49,5 +49,8 @@ void sync_viewport_flat(MetalContext &context);
 void sync_viewport_real(MetalContext &context, float xOffset, float yOffset, float zOffset, float xScale, float yScale, float zScale);
 void sync_clipping(MetalContext &context);
 void refresh_pipeline(MetalContext &context);
+// visibility (occlusion) queries: Metal counts the samples, the results go to the game's buffer when the scene ends
+void sync_visibility_buffer(MetalContext &context, Ptr<uint32_t> buffer, uint32_t stride);
+void sync_visibility_index(MetalContext &context, bool enable, uint32_t index, bool is_increment);
 
 } // namespace renderer::metal
