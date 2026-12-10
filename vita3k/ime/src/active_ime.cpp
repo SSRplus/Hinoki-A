@@ -26,6 +26,7 @@
 #include <cstring>
 
 bool is_ime_dialog_active(const EmuEnvState &emuenv) {
+    const std::lock_guard lock(emuenv.common_dialog.mutex);
     return emuenv.common_dialog.type == IME_DIALOG
         && emuenv.common_dialog.status == SCE_COMMON_DIALOG_STATUS_RUNNING;
 }

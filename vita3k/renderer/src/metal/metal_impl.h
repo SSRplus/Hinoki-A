@@ -100,7 +100,7 @@ struct Allocation {
 // yet, a buffer of its own is made for the data.
 class TransientBuffers {
 public:
-    static constexpr uint64_t RING_SIZE = 96ull << 20;
+    static constexpr uint64_t RING_SIZE = 64ull << 20;
 
     void init(id<MTLDevice> device);
     Allocation allocate(uint32_t size, uint32_t alignment = 16);
@@ -226,6 +226,8 @@ struct VertexLayout {
 class PipelineCache {
 public:
     MetalStateImpl *impl = nullptr;
+    bool disk_cache_enabled = true;
+    void save_archive();
 
     // nil if it could not be made (its draws are skipped)
     id<MTLRenderPipelineState> retrieve(MetalContext &context, SceGxmPrimitiveType type, MemState &mem);
@@ -236,6 +238,13 @@ public:
     void cleanup();
 
 private:
+    struct ArchiveWriter;
+    void init_archive();
+    id<MTLRenderPipelineState> make_pipeline(MTLRenderPipelineDescriptor *descriptor, NSError **error);
+    bool archive_initialized = false;
+    id<MTLBinaryArchive> archive = nil;
+    std::shared_ptr<ArchiveWriter> archive_writer;
+    fs::path msl_cache_path;
     id<MTLFunction> retrieve_function(const SceGxmProgram &program, const Sha256Hash &hash, bool is_vertex, bool point_size,
         const shader::Hints &hints);
 
@@ -282,9 +291,10 @@ public:
     explicit MetalFrameGenerator(MetalStateImpl &impl);
     bool ready() const { return ok; }
     // notes a new game frame; how many in-between frames fit the pace (see the Vulkan renderer)
-    unsigned new_frame(std::chrono::steady_clock::time_point now, unsigned refresh_hz);
-    // keeps the frame (a part of `source`) and makes up to two in-between frames, in showing order
-    std::array<id<MTLTexture>, 2> record(id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
+    unsigned new_frame(std::chrono::steady_clock::time_point now, unsigned refresh_hz, unsigned target_hz);
+    // Keeps the frame and makes up to three in-between frames, in showing order.
+    static constexpr unsigned max_generated = 3;
+    std::array<id<MTLTexture>, max_generated> record(id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
         uint32_t offset_y, uint32_t width, uint32_t height, unsigned generated_count, bool &interpolated);
     void reset();
     uint32_t width() const { return hist_w; }
@@ -297,7 +307,7 @@ private:
     id<MTLSamplerState> sampler = nil;
     std::array<id<MTLTexture>, 2> hist{}, luma1{}, luma0{};
     id<MTLTexture> field0 = nil, field1 = nil, field2 = nil;
-    std::array<id<MTLTexture>, 2> intermediate{};
+    std::array<id<MTLTexture>, max_generated> intermediate{};
     uint32_t hist_w = 0, hist_h = 0, l1_w = 0, l1_h = 0, l0_w = 0, l0_h = 0;
     int newest = 0;
     bool history_valid = false;
@@ -311,6 +321,9 @@ private:
     double interval_ms = 0.0;
     bool repeat_current = false;
     unsigned phases = 1;
+    double slot_credit = 0.0;
+    unsigned previous_target = 0;
+    unsigned frames_without_slots = 0;
     bool active = false;
     int in_range_run = 0;
     int out_of_range_run = 0;

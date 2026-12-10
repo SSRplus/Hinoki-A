@@ -221,6 +221,7 @@ void MetalState::late_init(const Config &cfg, const std::string_view game_id, Me
     if (cfg.current_config.memory_mapping != "disabled")
         LOG_INFO("Metal renderer: GPU memory mapping is not supported yet, the game's data is copied for each draw");
     texture_cache.init(true, texture_folder(), game_id);
+    impl->pipelines.disk_cache_enabled = cfg.current_config.shader_cache;
     LOG_INFO("Using the Metal renderer (experimental)");
 }
 
@@ -296,9 +297,11 @@ void MetalState::precompile_shader(const ShadersHash &hash) {
 }
 
 void MetalState::preclose_action() {
+    save_caches();
 }
 
 void MetalState::save_caches() {
+    impl->pipelines.save_archive();
 }
 
 } // namespace renderer::metal

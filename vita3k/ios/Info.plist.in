@@ -87,10 +87,9 @@
 	<true/>
 	<key>GCSupportsGameMode</key>
 	<true/>
-	<!-- No 120 Hz on ProMotion iPhones: a PS Vita never draws more than 60 frames a second, and letting the
-	     display and the app's own animations run at 120 Hz only added heat -->
+	<!-- Frame generation requests high refresh while a Vita game uses it. -->
 	<key>CADisableMinimumFrameDurationOnPhone</key>
-	<false/>
+	<true/>
 	<!-- Game controllers can drive the app, not only the touch screen -->
 	<key>GCSupportsControllerUserInteraction</key>
 	<true/>

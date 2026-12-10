@@ -40,6 +40,7 @@
 
 #include <SDL3/SDL.h>
 
+#include <chrono>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -249,6 +250,10 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
                 hooks.on_stop();
             update_mouse_input(emuenv, nullptr);
             update_keyboard(emuenv, nullptr);
+#if defined(VITA3K_PLATFORM_IOS)
+            if (window && SDL_TextInputActive(window))
+                SDL_StopTextInput(window);
+#endif
             session.stop(reason);
             reset_session_audio(emuenv);
 
@@ -391,7 +396,8 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
 
         bool running = !pending_launch_request.has_value();
 #if defined(VITA3K_PLATFORM_IOS)
-        bool ios_keyboard_requested = false;
+        unsigned keyboard_attempts = 0;
+        auto next_keyboard_attempt = std::chrono::steady_clock::time_point{};
 #endif
         while (running) {
             SDL_Event event;
@@ -414,6 +420,14 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
                 case SDL_EVENT_DID_ENTER_FOREGROUND:
                     LOG_INFO("App back in the foreground, resuming the game");
                     session.set_pause_reason(app::AppSessionPauseReason::Background, false);
+                    keyboard_attempts = 0;
+                    next_keyboard_attempt = {};
+                    break;
+                case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                    if (event.window.windowID == SDL_GetWindowID(window)) {
+                        keyboard_attempts = 0;
+                        next_keyboard_attempt = {};
+                    }
                     break;
 
                 case SDL_EVENT_LOW_MEMORY:
@@ -491,17 +505,22 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
             update_keyboard(emuenv, window);
 
 #if defined(VITA3K_PLATFORM_IOS)
-            // The on-screen keyboard follows the game's text input (sceImeDialog, sceIme): shown once
-            // when it starts, hidden when it ends. Typed text, Backspace and Return (submit) arrive
-            // as the text and key events handled above.
             if (window) {
-                const bool ime_active = is_any_ime_active(emuenv);
-                if (ime_active != ios_keyboard_requested) {
-                    ios_keyboard_requested = ime_active;
-                    if (ime_active)
-                        SDL_StartTextInput(window);
-                    else
+                const bool wants_keyboard = is_any_ime_active(emuenv) && !session.is_paused();
+                const auto now = std::chrono::steady_clock::now();
+                if (!wants_keyboard) {
+                    if (SDL_TextInputActive(window))
                         SDL_StopTextInput(window);
+                    keyboard_attempts = 0;
+                    next_keyboard_attempt = {};
+                } else if (!SDL_ScreenKeyboardShown(window) && keyboard_attempts < 3 && now >= next_keyboard_attempt) {
+                    // UIKit can reject the first responder while a game window is taking focus.
+                    if (SDL_TextInputActive(window))
+                        SDL_StopTextInput(window);
+                    ++keyboard_attempts;
+                    next_keyboard_attempt = now + std::chrono::milliseconds(400);
+                    if (!SDL_StartTextInput(window) && keyboard_attempts == 3)
+                        LOG_WARN("Vita keyboard: {}", SDL_GetError());
                 }
             }
 #endif

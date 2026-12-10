@@ -247,8 +247,9 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
         presenter.layer.drawableSize = CGSizeMake(drawable_w, drawable_h);
     const auto now = std::chrono::steady_clock::now();
     const bool new_source = source_time != std::chrono::steady_clock::time_point{};
+    const auto redraw_interval = std::chrono::milliseconds(has_overlays || !state.context ? 16 : 250);
     if (!new_source && !resized && !presenter.needs_redraw && has_overlays == presenter.drew_overlay
-        && (!has_overlays || now - presenter.last_present < std::chrono::milliseconds(16)))
+        && now - presenter.last_present < redraw_interval)
         return;
     // Keep the new image eligible if a resize or an unavailable layer interrupts presentation.
     presenter.needs_redraw = true;
@@ -331,10 +332,11 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
     const bool metalfx = presenter.filter == "MetalFX";
 
     // Frame generation: in-between frames made from the last two, shown before this one
-    std::array<id<MTLTexture>, 2> between{};
+    std::array<id<MTLTexture>, MetalFrameGenerator::max_generated> between{};
     unsigned slots = 0;
     bool interpolated = false;
     const unsigned refresh_hz = std::clamp(presentation::refresh_hz().load(std::memory_order_relaxed), 60u, 120u);
+    const unsigned target_hz = presentation::metal_target_hz().load(std::memory_order_relaxed);
     // Keep interactive dialog redraws independent from the game's motion history.
     const bool dialog_visible = has_overlays && state.overlay_manager->get<overlay::common_dialog_overlay>() != nullptr;
     const bool generation_on = !dialog_visible && vulkan::frame_generation_enabled().load(std::memory_order_relaxed);
@@ -344,7 +346,7 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
             presenter.frame_gen = std::make_unique<MetalFrameGenerator>(impl);
         if (presenter.frame_gen->ready()) {
             presenter.last_source_time = source_time;
-            slots = presenter.frame_gen->new_frame(source_time, refresh_hz);
+            slots = presenter.frame_gen->new_frame(source_time, refresh_hz, target_hz);
             between = presenter.frame_gen->record(command_buffer, source, offset_y, width, height, slots, interpolated);
         }
     } else if (presenter.frame_gen && (!generation_on || allowed)) {
@@ -353,7 +355,9 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
 
     // Use at most one physical refresh for pacing. Basing this delay on a stalled guest feeds the
     // renderer's own back pressure back into the next guest frame and can settle at half speed.
-    const double minimum_duration = slots ? 0.92 / refresh_hz : 0.0;
+    const double minimum_duration = slots ? 0.92 / (target_hz == 60 ? 60 : refresh_hz) : 0.0;
+    id<MTLTexture> previous_generated = nil;
+    id<MTLTexture> previous_upscaled = nil;
     const auto show = [&](id<MTLTexture> texture, uint32_t part_y, uint32_t part_w, uint32_t part_h, bool generated) {
         const auto start = std::chrono::steady_clock::now();
         id<CAMetalDrawable> drawable = [presenter.layer nextDrawable];
@@ -372,7 +376,14 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
             v1 = static_cast<float>(part_y + part_h) / texture.height;
         }
         if (texture && metalfx) {
-            if (id<MTLTexture> upscaled = upscale(impl, command_buffer, texture, part_y, part_w, part_h, out_w, out_h, generated)) {
+            const bool different_size = generated && (part_w != width || part_h != height);
+            id<MTLTexture> upscaled = generated && texture == previous_generated ? previous_upscaled
+                : upscale(impl, command_buffer, texture, part_y, part_w, part_h, out_w, out_h, different_size);
+            if (generated) {
+                previous_generated = texture;
+                previous_upscaled = upscaled;
+            }
+            if (upscaled) {
                 picture = upscaled;
                 u0 = 0.0f;
                 v0 = 0.0f;
@@ -401,6 +412,8 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
             presentation::counters().shown.fetch_add(1, std::memory_order_relaxed);
             if (synthetic)
                 vulkan::frame_generation_count().fetch_add(1, std::memory_order_relaxed);
+            else if (generated)
+                presentation::counters().repeated.fetch_add(1, std::memory_order_relaxed);
         }];
         if (minimum_duration > 0.0)
             [command_buffer presentDrawable:drawable afterMinimumDuration:minimum_duration];

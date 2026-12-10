@@ -708,7 +708,8 @@ Result restore(EmuEnvState &emuenv, const fs::path &path) {
     {
         const std::lock_guard lock(emuenv.display.display_info_mutex);
         if (emuenv.display.next_rendered_frame.base) {
-            emuenv.display.frame_ready_at = Clock::now();
+            // This is the saved picture. Wait for a live frame before starting interpolation.
+            emuenv.display.frame_ready_at = {};
             emuenv.renderer->should_display = true;
         }
     }

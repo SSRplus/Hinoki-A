@@ -22,6 +22,7 @@
 #include <renderer/shaders.h>
 #include <shader/spirv_recompiler.h>
 #include <util/align.h>
+#include <util/fs.h>
 #include <util/log.h>
 
 #include <xxh3.h>
@@ -29,12 +30,145 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 
 namespace renderer::metal {
 
 static bool precise_math_asked() {
     const char *env = getenv("V3K_PRECISE_SHADER_MATH");
     return env && env[0] == '1';
+}
+
+static NSURL *file_url(const fs::path &path) {
+    return [NSURL fileURLWithPath:[NSString stringWithUTF8String:fs_utils::path_to_utf8(path).c_str()]];
+}
+
+static id<MTLBinaryArchive> open_archive(id<MTLDevice> device, const fs::path &path) {
+    MTLBinaryArchiveDescriptor *descriptor = [MTLBinaryArchiveDescriptor new];
+    descriptor.url = file_url(path);
+    return [device newBinaryArchiveWithDescriptor:descriptor error:nullptr];
+}
+
+static dispatch_queue_t archive_queue() {
+    static dispatch_queue_t queue = dispatch_queue_create("Vita Metal pipeline cache",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0));
+    return queue;
+}
+
+struct PipelineCache::ArchiveWriter {
+    fs::path path;
+    id<MTLBinaryArchive> disk = nil;
+    std::atomic<unsigned> pending{ 0 };
+    unsigned dirty = 0;
+
+    void flush() {
+        if (!dirty || !disk)
+            return;
+        auto temporary = path;
+        temporary += ".tmp";
+        if (![disk serializeToURL:file_url(temporary) error:nullptr])
+            return;
+        std::error_code ec;
+        fs::rename(temporary, path, ec);
+        if (!ec)
+            dirty = 0;
+    }
+};
+
+void PipelineCache::init_archive() {
+    if (archive_initialized || !disk_cache_enabled || impl->state.shaders_path.empty())
+        return;
+    archive_initialized = true;
+    const auto os = NSProcessInfo.processInfo.operatingSystemVersion;
+    msl_cache_path = impl->state.shaders_path / fmt::format("metal-1-{}-{}", shader::CURRENT_VERSION, impl->state.get_features_mask());
+    std::error_code ec;
+    fs::create_directories(msl_cache_path, ec);
+    if (ec) {
+        msl_cache_path.clear();
+        return;
+    }
+    const auto path = msl_cache_path / fmt::format("pipelines-{}-{}-{}.metalarc",
+        os.majorVersion, os.minorVersion, os.patchVersion);
+    archive = open_archive(impl->device, path);
+    if (archive)
+        LOG_INFO("Metal: loaded the native pipeline archive");
+    auto writer = std::make_shared<ArchiveWriter>();
+    writer->path = path;
+    std::atomic_store(&archive_writer, std::move(writer));
+}
+
+void PipelineCache::save_archive() {
+    auto writer = std::atomic_load(&archive_writer);
+    if (writer)
+        dispatch_async(archive_queue(), ^{
+            @autoreleasepool {
+                writer->flush();
+            }
+        });
+}
+
+id<MTLRenderPipelineState> PipelineCache::make_pipeline(MTLRenderPipelineDescriptor *descriptor, NSError **error) {
+    if (archive) {
+        descriptor.binaryArchives = @[archive];
+        id<MTLRenderPipelineState> cached = [impl->device newRenderPipelineStateWithDescriptor:descriptor
+            options:MTLPipelineOptionFailOnBinaryArchiveMiss reflection:nullptr error:nullptr];
+        if (cached)
+            return cached;
+        descriptor.binaryArchives = nil;
+    }
+
+    id<MTLRenderPipelineState> pipeline = [impl->device newRenderPipelineStateWithDescriptor:descriptor error:error];
+    auto writer = std::atomic_load(&archive_writer);
+    if (pipeline && writer && writer->pending.load(std::memory_order_relaxed) < 8) {
+        writer->pending.fetch_add(1, std::memory_order_relaxed);
+        id<MTLDevice> device = impl->device;
+        dispatch_async(archive_queue(), ^{
+            @autoreleasepool {
+                if (!writer->disk) {
+                    writer->disk = open_archive(device, writer->path);
+                    if (!writer->disk)
+                        writer->disk = [device newBinaryArchiveWithDescriptor:[MTLBinaryArchiveDescriptor new] error:nullptr];
+                }
+                if ([writer->disk addRenderPipelineFunctionsWithDescriptor:descriptor error:nullptr] && ++writer->dirty >= 24)
+                    writer->flush();
+                writer->pending.fetch_sub(1, std::memory_order_relaxed);
+            }
+        });
+    }
+    return pipeline;
+}
+
+static MslShader read_msl(const fs::path &path) {
+    if (path.empty())
+        return {};
+    std::error_code ec;
+    const auto size = fs::file_size(path, ec);
+    if (ec || size > (4u << 20))
+        return {};
+    std::ifstream file(path, std::ios::binary);
+    MslShader shader;
+    char precise{}, invariant{};
+    if (!file.get(precise) || !file.get(invariant) || !std::getline(file, shader.entry) || shader.entry.empty()
+        || precise > 1 || invariant > 1)
+        return {};
+    shader.needs_precise_math = precise != 0;
+    shader.uses_invariance = invariant != 0;
+    shader.source.assign(std::istreambuf_iterator<char>(file), {});
+    return shader;
+}
+
+static void write_msl(const fs::path &path, const MslShader &shader) {
+    auto temporary = path;
+    temporary += ".tmp";
+    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+    file.put(shader.needs_precise_math).put(shader.uses_invariance);
+    file << shader.entry << '\n' << shader.source;
+    file.close();
+    if (file) {
+        std::error_code ec;
+        fs::rename(temporary, path, ec);
+    }
 }
 
 // ---------------------------------------------------------------- vertex input
@@ -265,29 +399,43 @@ id<MTLFunction> PipelineCache::retrieve_function(const SceGxmProgram &program, c
     MetalState &state = impl->state;
     const auto start = std::chrono::steady_clock::now();
 
-    const std::string version = fmt::format("mtl{}", shader::CURRENT_VERSION);
-    const std::vector<uint32_t> spirv = load_spirv_shader(program, state.features, true, hints, false,
-        state.shaders_path, state.shaders_log_path, version, true);
-
-    const MslShader msl = translate_to_msl(spirv, is_vertex, point_size);
+    init_archive();
+    const auto path = msl_cache_path.empty() ? fs::path{} : msl_cache_path / fmt::format("{:016x}.msl", key);
+    const auto translate = [&]() {
+        const std::string version = fmt::format("mtl{}", shader::CURRENT_VERSION);
+        const std::vector<uint32_t> spirv = load_spirv_shader(program, state.features, true, hints, false,
+            state.shaders_path, state.shaders_log_path, version, disk_cache_enabled);
+        return translate_to_msl(spirv, is_vertex, point_size);
+    };
+    MslShader msl = read_msl(path);
+    const bool from_disk = !msl.source.empty();
+    if (!from_disk)
+        msl = translate();
     if (!msl.error.empty()) {
         LOG_ERROR("Metal: could not translate {} shader {}: {}", is_vertex ? "vertex" : "fragment", hex_string(hash), msl.error);
         failed_functions[key] = true;
         return nil;
     }
 
-    MTLCompileOptions *options = [MTLCompileOptions new];
-    options.languageVersion = MTLLanguageVersion2_4;
-    // Like MoltenVK's fast math "on demand": fast unless the shader asks for exact math (vertex
-    // programs do, see spirv_recompiler.cpp) or the game asked for precise math
-    options.fastMathEnabled = !(msl.needs_precise_math || precise_math_asked());
-    if (msl.uses_invariance)
-        options.preserveInvariance = YES;
-
     NSError *error = nil;
-    NSString *source = [NSString stringWithUTF8String:msl.source.c_str()];
-    id<MTLLibrary> library = [impl->device newLibraryWithSource:source options:options error:&error];
-    if (!library) {
+    const auto compile = [&]() {
+        MTLCompileOptions *options = [MTLCompileOptions new];
+        options.languageVersion = MTLLanguageVersion2_4;
+        options.fastMathEnabled = !(msl.needs_precise_math || precise_math_asked());
+        options.preserveInvariance = msl.uses_invariance;
+        NSString *source = [NSString stringWithUTF8String:msl.source.c_str()];
+        id<MTLLibrary> library = source ? [impl->device newLibraryWithSource:source options:options error:&error] : nil;
+        return [library newFunctionWithName:[NSString stringWithUTF8String:msl.entry.c_str()]];
+    };
+    id<MTLFunction> function = compile();
+    bool refreshed = !from_disk;
+    if (!function && from_disk) {
+        msl = translate();
+        if (msl.error.empty())
+            function = compile();
+        refreshed = true;
+    }
+    if (!function) {
         const char *message = error ? error.localizedDescription.UTF8String : "unknown error";
         LOG_ERROR("Metal: could not compile {} shader {}: {}", is_vertex ? "vertex" : "fragment", hex_string(hash), message ? message : "");
         static int dumped = 0;
@@ -297,18 +445,13 @@ id<MTLFunction> PipelineCache::retrieve_function(const SceGxmProgram &program, c
         return nil;
     }
 
-    id<MTLFunction> function = [library newFunctionWithName:[NSString stringWithUTF8String:msl.entry.c_str()]];
-    if (!function) {
-        LOG_ERROR("Metal: shader {} has no function {}", hex_string(hash), msl.entry);
-        failed_functions[key] = true;
-        return nil;
-    }
-
     const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
     if (took > 50)
         LOG_INFO("Metal: {} shader {} took {} ms", is_vertex ? "vertex" : "fragment", hex_string(hash), took);
 
     functions[key] = function;
+    if (refreshed && !path.empty())
+        write_msl(path, msl);
     state.shaders_count_compiled++;
     return function;
 }
@@ -431,7 +574,7 @@ id<MTLRenderPipelineState> PipelineCache::retrieve(MetalContext &context, SceGxm
 
     const auto start = std::chrono::steady_clock::now();
     NSError *error = nil;
-    id<MTLRenderPipelineState> pipeline = [impl->device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    id<MTLRenderPipelineState> pipeline = make_pipeline(descriptor, &error);
     if (!pipeline) {
         const char *message = error ? error.localizedDescription.UTF8String : "unknown error";
         LOG_ERROR("Metal: could not make a pipeline (vertex shader {}, fragment shader {}): {}",
@@ -534,6 +677,11 @@ id<MTLDepthStencilState> PipelineCache::no_depth_stencil() {
 }
 
 void PipelineCache::cleanup() {
+    save_archive();
+    std::atomic_store(&archive_writer, std::shared_ptr<ArchiveWriter>{});
+    archive = nil;
+    archive_initialized = false;
+    msl_cache_path.clear();
     pipelines.clear();
     failed_pipelines.clear();
     depth_stencils.clear();

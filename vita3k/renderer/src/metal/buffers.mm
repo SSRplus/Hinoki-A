@@ -77,7 +77,7 @@ Allocation TransientBuffers::allocate(uint32_t size, uint32_t alignment) {
             make_own();
             return result;
         }
-        const auto give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+        const auto give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
         while (new_head - done->load(std::memory_order_acquire) > RING_SIZE) {
             if (std::chrono::steady_clock::now() > give_up) {
                 LOG_WARN_ONCE("Metal: the draw data ring stayed full, using separate buffers");

@@ -17,6 +17,8 @@
 
 #pragma once
 
+#include <atomic>
+
 #include <ime/types.h>
 
 #include <mutex>
@@ -43,7 +45,7 @@ struct Ime {
     ImeLangState lang;
     std::mutex mutex;
 
-    bool state = false;
+    std::atomic<bool> state{ false };
     SceImeEditText edit_text;
     SceImeParam param;
     std::string enter_label;

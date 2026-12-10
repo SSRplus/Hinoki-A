@@ -329,6 +329,8 @@ int main(int argc, char *argv[]) {
             std::map<SceUID, uint64_t> thread_cpu_at_log; // per guest thread, host CPU time in microseconds
             uint64_t screen_skipped_at_log = presentation::counters().skipped.load();
             uint64_t screen_wait_at_log = presentation::counters().wait_ns.load();
+            uint64_t repeated_at_log = presentation::counters().repeated.load();
+            uint64_t generated_at_log = v3k_frame_generation_count();
             uint64_t least_memory = os_proc_available_memory();
             bool stuck_reported = false;
             const auto record_status = [&](double fps) {
@@ -462,8 +464,15 @@ int main(int argc, char *argv[]) {
                     // on the screen per second (V-Sync on waits; long waits hold up the game's GPU work)
                     auto &screen = presentation::counters();
                     const uint64_t shown = screen.shown.load(), skipped = screen.skipped.load(), wait_ns = screen.wait_ns.load();
-                    const std::string screen_text = fmt::format(", screen: {} shown, {} skipped, waited {:.0f} ms/s",
+                    std::string screen_text = fmt::format(", screen: {} shown, {} skipped, waited {:.0f} ms/s",
                         shown - screen_shown_at_log, skipped - screen_skipped_at_log, static_cast<double>(wait_ns - screen_wait_at_log) / 1e6 / std::max(seconds, 0.001));
+                    const uint64_t repeated = screen.repeated.load(), generated = v3k_frame_generation_count();
+                    if (v3k_frame_generation_enabled() && emuenv->backend_renderer == renderer::Backend::Metal) {
+                        screen_text += fmt::format(", {} interpolated, {} repeated, {} Hz",
+                            generated - generated_at_log, repeated - repeated_at_log, presentation::refresh_hz().load());
+                    }
+                    repeated_at_log = repeated;
+                    generated_at_log = generated;
                     screen_shown_at_log = shown;
                     screen_skipped_at_log = skipped;
                     screen_wait_at_log = wait_ns;

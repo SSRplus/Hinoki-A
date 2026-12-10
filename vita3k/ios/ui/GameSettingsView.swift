@@ -55,8 +55,18 @@ enum FrameGeneration {
         if VitaSession.titleId == titleId { v3k_set_frame_generation_continuous(on) }
     }
 
-    /// Applies the game's two settings (at launch)
+    static func metalTarget(for titleId: String) -> UInt32 {
+        let value = UserDefaults.standard.integer(forKey: "v3k.metalFGTarget.\(titleId)")
+        return [60, 90, 120].contains(value) ? UInt32(value) : 0
+    }
+
+    static func setMetalTarget(_ hz: UInt32, for titleId: String) {
+        UserDefaults.standard.set(Int(hz), forKey: "v3k.metalFGTarget.\(titleId)")
+        if VitaSession.titleId == titleId { v3k_set_metal_frame_generation_target(hz) }
+    }
+
     static func apply(for titleId: String) {
+        v3k_set_metal_frame_generation_target(metalTarget(for: titleId))
         v3k_set_frame_generation_continuous(isContinuous(for: titleId))
         v3k_set_frame_generation(isOn(for: titleId))
     }
@@ -194,6 +204,7 @@ struct GameSettingsView: View {
     @State private var preciseMath = false
     @State private var frameGeneration = false
     @State private var frameGenerationContinuous = false
+    @State private var metalFrameTarget: UInt32 = 0
     @State private var vertexRealignOff = false
     @State private var pstvChoice = 0
     @State private var rendererChoice = ""
@@ -493,6 +504,15 @@ struct GameSettingsView: View {
                 }
             }
             if frameGeneration {
+                Picker("Metal frame generation target", selection: Binding(get: { metalFrameTarget }, set: { hz in
+                    metalFrameTarget = hz
+                    FrameGeneration.setMetalTarget(hz, for: app.titleId)
+                })) {
+                    Text("Automatic").tag(UInt32(0))
+                    Text("60 FPS").tag(UInt32(60))
+                    Text("90 FPS").tag(UInt32(90))
+                    Text("120 FPS").tag(UInt32(120))
+                }
                 Toggle(isOn: Binding(get: { frameGenerationContinuous }, set: { on in
                     frameGenerationContinuous = on
                     FrameGeneration.setContinuous(on, for: app.titleId)
@@ -858,6 +878,7 @@ struct GameSettingsView: View {
         preciseMath = UserDefaults.standard.bool(forKey: "v3k.preciseMath.\(app.titleId)")
         frameGeneration = FrameGeneration.isOn(for: app.titleId)
         frameGenerationContinuous = FrameGeneration.isContinuous(for: app.titleId)
+        metalFrameTarget = FrameGeneration.metalTarget(for: app.titleId)
         vertexRealignOff = UserDefaults.standard.bool(forKey: "v3k.vertexRealignOff.\(app.titleId)")
         pstvChoice = UserDefaults.standard.integer(forKey: "v3k.pstv.\(app.titleId)")
         rendererChoice = UserDefaults.standard.string(forKey: "v3k.renderer.\(app.titleId)") ?? ""
