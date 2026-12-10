@@ -220,8 +220,8 @@ void write_back_shown_frame(EmuEnvState &emuenv) {
     // The picture is as large as the game's resolution times the upscaling: back to the game's own size
     const uint32_t native_w = static_cast<uint32_t>(info.image_size.x);
     const uint32_t native_h = static_cast<uint32_t>(info.image_size.y);
-    const uint64_t end = uint64_t(info.base.address()) + (uint64_t(info.pitch) * (native_h - 1) + native_w) * sizeof(uint32_t) - 1;
-    if (end > UINT32_MAX || !is_valid_addr_range(emuenv.mem, info.base.address(), static_cast<Address>(end)))
+    const uint64_t bytes = (uint64_t(info.pitch) * (native_h - 1) + native_w) * sizeof(uint32_t);
+    if (!is_valid_addr_range_size(emuenv.mem, info.base.address(), bytes))
         return;
     std::vector<uint32_t> row(native_w);
     for (uint32_t y = 0; y < native_h; y++) {

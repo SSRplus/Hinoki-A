@@ -99,6 +99,7 @@ bool Presenter::init(MetalStateImpl &impl) {
 
 void Presenter::cleanup() {
     memory_frames = {};
+    overlay_vertices = {};
     scalers = {};
     overlay_images.clear();
     overlay_fonts.clear();
@@ -205,9 +206,8 @@ static const uint32_t *guest_picture(const DisplayFrameInfo &frame, MemState &me
     if (!frame.base || frame.image_size.x <= 0 || frame.image_size.y <= 0
         || frame.pixelformat != SCE_DISPLAY_PIXELFORMAT_A8B8G8R8 || frame.pitch < static_cast<uint32_t>(frame.image_size.x))
         return nullptr;
-    const uint64_t end = uint64_t(frame.base.address())
-        + (uint64_t(frame.pitch) * (frame.image_size.y - 1) + frame.image_size.x) * sizeof(uint32_t) - 1;
-    if (end > UINT32_MAX || !is_valid_addr_range(mem, frame.base.address(), static_cast<Address>(end)))
+    const uint64_t bytes = (uint64_t(frame.pitch) * (frame.image_size.y - 1) + frame.image_size.x) * sizeof(uint32_t);
+    if (!is_valid_addr_range_size(mem, frame.base.address(), bytes))
         return nullptr;
     return static_cast<const uint32_t *>(frame.base.get(mem));
 }
@@ -289,6 +289,7 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
         LOG_WARN_ONCE("Metal: the screen did not take a frame for 250 ms, skipping one");
         return;
     }
+    presenter.overlay_vertices[presenter.next_upload].used = 0;
 
     id<MTLCommandBuffer> command_buffer = [impl.queue commandBuffer];
     if (!command_buffer) {
@@ -424,7 +425,6 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
             break;
         }
         // Submit before requesting the next drawable so a full pool can make progress.
-        impl.transient.attach(command_buffer);
         [command_buffer commit];
         command_buffer = next;
     }
@@ -444,7 +444,6 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
     [command_buffer addCompletedHandler:^(id<MTLCommandBuffer>) {
         dispatch_semaphore_signal(semaphore);
     }];
-    impl.transient.attach(command_buffer);
     [command_buffer commit];
 }
 

@@ -423,12 +423,21 @@ void draw_overlay_command(MetalStateImpl &impl, id<MTLRenderCommandEncoder> enco
     const size_t output_count = fan ? (count - 2) * 3 : quads ? count / 4 * 6 : count;
     if (output_count == 0 || output_count > UINT32_MAX / sizeof(overlay::vertex))
         return;
-    const auto bytes = static_cast<uint32_t>(output_count * sizeof(overlay::vertex));
-    const Allocation allocation = impl.transient.allocate(bytes);
-    if (!allocation.data)
-        return;
+    const size_t bytes = output_count * sizeof(overlay::vertex);
+    auto &upload = presenter.overlay_vertices[presenter.next_upload];
+    if (!upload.buffer || bytes > upload.buffer.length - upload.used) {
+        const auto size = std::max(bytes, std::max<size_t>(upload.buffer.length * 2, 64 * 1024));
+        id<MTLBuffer> buffer = [impl.device newBufferWithLength:size
+            options:MTLResourceStorageModeShared | MTLResourceCPUCacheModeWriteCombined];
+        if (!buffer)
+            return;
+        upload.buffer = buffer;
+        upload.used = 0;
+    }
+    const NSUInteger offset = upload.used;
+    upload.used += bytes;
 
-    auto *vertices = reinterpret_cast<overlay::vertex *>(allocation.data);
+    auto *vertices = reinterpret_cast<overlay::vertex *>(static_cast<uint8_t *>(upload.buffer.contents) + offset);
     MTLPrimitiveType mode = MTLPrimitiveTypeTriangle;
     if (fan) {
         for (size_t i = 1, out = 0; i + 1 < count; ++i) {
@@ -451,7 +460,7 @@ void draw_overlay_command(MetalStateImpl &impl, id<MTLRenderCommandEncoder> enco
             mode = MTLPrimitiveTypeTriangleStrip;
     }
 
-    [encoder setVertexBuffer:allocation.buffer offset:allocation.offset atIndex:0];
+    [encoder setVertexBuffer:upload.buffer offset:offset atIndex:0];
     [encoder setVertexBytes:&params length:sizeof(params) atIndex:1];
     [encoder setFragmentBytes:&params length:sizeof(params) atIndex:0];
     [encoder setFragmentTexture:(image ? image : presenter.overlay_empty_image) atIndex:0];

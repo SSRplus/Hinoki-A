@@ -354,6 +354,12 @@ struct Presenter {
     static constexpr size_t max_in_flight = 3;
     std::array<dispatch_semaphore_t, max_in_flight> frames_in_flight{};
     std::array<id<MTLTexture>, max_in_flight> memory_frames{};
+    // Overlay draws can run between guest scenes. Keep their uploads out of the guest draw ring.
+    struct OverlayVertices {
+        id<MTLBuffer> buffer = nil;
+        NSUInteger used = 0;
+    };
+    std::array<OverlayVertices, max_in_flight> overlay_vertices{};
     size_t next_upload = 0;
 
     std::string filter = "Bilinear";
