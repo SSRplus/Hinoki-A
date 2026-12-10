@@ -1,3 +1,4 @@
+// clang-format Language: Cpp
 // Vita3K emulator project
 // Copyright (C) 2026 Vita3K team
 //
