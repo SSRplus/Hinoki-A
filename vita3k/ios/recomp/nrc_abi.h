@@ -37,7 +37,7 @@ extern "C" {
 typedef struct NrcCpu {
     uint32_t r[16];
     uint32_t n, z, c, v; // APSR flags, 0 or 1
-    uint32_t q;          // sticky saturation
+    uint32_t q; // sticky saturation
     uint32_t pad;
     union {
         uint32_t s[64];
