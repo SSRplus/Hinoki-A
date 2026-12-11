@@ -42,15 +42,12 @@ python3 -m venv "$nativ/.venv"
 "$nativ/.venv/bin/python" -c "import sys, tomllib; print(sys.version)"
 echo "::endgroup::"
 
-echo "::group::toolchain (SDL3 with renamed Objective-C classes, SPIRV-Cross, FFmpeg)"
-( cd "$nativ" && bash runtime/platform/ios/setup-toolchain.sh )
-[[ -f "$ATIV_IOS_TOOLCHAIN/sdl-rename.h" ]] || { echo "::error::the SDL class rename header was not made (cached SDL from another build?)"; exit 1; }
-echo "::endgroup::"
-
-echo "::group::download firmware.zip and game.zip"
+echo "::group::download firmware.zip and game.zip (first: a bad link fails in a minute, not after the toolchain)"
 for n in firmware game; do
-    aria2c -i "$dl/$n.zip.aria2in" -x 8 -s 8 -k 4M --file-allocation=none --max-tries=5 --retry-wait=5 \
-        --allow-overwrite=true --auto-file-renaming=false --console-log-level=warn --summary-interval=30 --download-result=hide
+    if ! aria2c -i "$dl/$n.zip.aria2in" -x 8 -s 8 -k 4M --file-allocation=none --max-tries=5 --retry-wait=5 \
+        --allow-overwrite=true --auto-file-renaming=false --console-log-level=warn --summary-interval=30 --download-result=hide; then
+        echo "::error::the link for $n.zip could not be downloaded (an HTTP 403/404 means the link expired, needs a sign-in, or blocks GitHub's servers: use a fresh direct link that downloads the file with no page in between)"; exit 1
+    fi
     if [[ $(head -c 2 "$dl/$n.zip") != PK ]]; then
         echo "::error::$n.zip is not a zip file: the link must download the file itself (not a web page)"; exit 1
     fi
@@ -59,6 +56,11 @@ for n in firmware game; do
     rm -f "$dl/$n.zip" "$dl/$n.zip.aria2in"
 done
 df -h / | tail -1
+echo "::endgroup::"
+
+echo "::group::toolchain (SDL3 with renamed Objective-C classes, SPIRV-Cross, FFmpeg)"
+( cd "$nativ" && bash runtime/platform/ios/setup-toolchain.sh )
+[[ -f "$ATIV_IOS_TOOLCHAIN/sdl-rename.h" ]] || { echo "::error::the SDL class rename header was not made (cached SDL from another build?)"; exit 1; }
 echo "::endgroup::"
 
 set +e
