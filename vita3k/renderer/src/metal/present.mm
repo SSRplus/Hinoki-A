@@ -123,6 +123,62 @@ static void draw_picture(id<MTLRenderCommandEncoder> encoder, id<MTLRenderPipeli
     [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
 }
 
+// Shows a finished screen image from the presentation queue: waits there for a drawable, draws the
+// image into it and presents it. A plain member function on purpose: the block below must only see
+// its own copies (a block made inside a [&] lambda took the lambda's references to the render
+// thread's stack, which were gone by the time the queue ran it: the 1-dcb952b crash at boot).
+void Presenter::present_async(MetalStateImpl &impl, id<MTLTexture> screen, bool generated, bool synthetic, double after) {
+    CAMetalLayer *target_layer = layer;
+    id<MTLCommandQueue> target_queue = impl.queue;
+    id<MTLRenderPipelineState> copy_pipeline = pipeline;
+    id<MTLSamplerState> copy_nearest = nearest;
+    id<MTLSamplerState> copy_linear = linear;
+    dispatch_semaphore_t free_screens = screens_free;
+    if (!target_layer || !target_queue || !copy_pipeline || !screen) {
+        dispatch_semaphore_signal(free_screens);
+        return;
+    }
+    dispatch_async(present_queue, ^{
+        @autoreleasepool {
+            id<CAMetalDrawable> drawable = [target_layer nextDrawable];
+            id<MTLCommandBuffer> copy = drawable ? [target_queue commandBuffer] : nil;
+            if (!copy) {
+                presentation::counters().skipped.fetch_add(1, std::memory_order_relaxed);
+                dispatch_semaphore_signal(free_screens);
+                return;
+            }
+            copy.label = @"Present";
+            id<MTLTexture> target = drawable.texture;
+            MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+            pass.colorAttachments[0].texture = target;
+            pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+            id<MTLRenderCommandEncoder> encoder = [copy renderCommandEncoderWithDescriptor:pass];
+            [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(target.width), static_cast<double>(target.height), 0, 1 }];
+            const bool same_size = target.width == screen.width && target.height == screen.height;
+            draw_picture(encoder, copy_pipeline, screen, same_size ? copy_nearest : copy_linear, 0.0f, 0.0f, 1.0f, 1.0f);
+            [encoder endEncoding];
+            [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
+                if (shown.presentedTime <= 0)
+                    return;
+                presentation::counters().shown.fetch_add(1, std::memory_order_relaxed);
+                if (synthetic)
+                    vulkan::frame_generation_count().fetch_add(1, std::memory_order_relaxed);
+                else if (generated)
+                    presentation::counters().repeated.fetch_add(1, std::memory_order_relaxed);
+            }];
+            if (after > 0.0)
+                [copy presentDrawable:drawable afterMinimumDuration:after];
+            else
+                [copy presentDrawable:drawable];
+            [copy addCompletedHandler:^(id<MTLCommandBuffer>) {
+                dispatch_semaphore_signal(free_screens);
+            }];
+            [copy commit];
+        }
+    });
+}
+
 // MetalFX spatial upscaling of the picture to the size it's shown at. nil if it can't be used.
 static id<MTLTexture> upscale(MetalStateImpl &impl, id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
     uint32_t offset_y, uint32_t width, uint32_t height, uint32_t out_w, uint32_t out_h, bool generated) {
@@ -222,7 +278,7 @@ static const uint32_t *guest_picture(const DisplayFrameInfo &frame, MemState &me
 static void present_frame_impl(MetalState &state, DisplayState &display, MemState &mem) {
     MetalStateImpl &impl = *state.impl;
     Presenter &presenter = impl.presenter;
-    if (!presenter.layer || !presenter.pipeline)
+    if (!presenter.layer || !presenter.pipeline || !presenter.screens_free || !presenter.present_queue)
         return;
 
     DisplayFrameInfo frame;
@@ -444,59 +500,10 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
 
     // Commits the pictures' command buffer, then hands them to the presentation queue (in this
     // order: the queue's copy runs after the picture on the GPU)
-    CAMetalLayer *layer = presenter.layer;
-    id<MTLCommandQueue> queue = impl.queue;
-    id<MTLRenderPipelineState> copy_pipeline = presenter.pipeline;
-    id<MTLSamplerState> copy_nearest = presenter.nearest;
-    id<MTLSamplerState> copy_linear = presenter.linear;
-    dispatch_semaphore_t screens_free = presenter.screens_free;
     const auto submit = [&](id<MTLCommandBuffer> buffer) {
         [buffer commit];
-        for (const PendingPresent &entry : pending) {
-            id<MTLTexture> screen = entry.screen;
-            const bool generated = entry.generated;
-            const bool synthetic = entry.synthetic;
-            const double after = minimum_duration;
-            dispatch_async(presenter.present_queue, ^{
-                @autoreleasepool {
-                    id<CAMetalDrawable> drawable = [layer nextDrawable];
-                    id<MTLCommandBuffer> copy = drawable ? [queue commandBuffer] : nil;
-                    if (!copy) {
-                        presentation::counters().skipped.fetch_add(1, std::memory_order_relaxed);
-                        dispatch_semaphore_signal(screens_free);
-                        return;
-                    }
-                    copy.label = @"Present copy";
-                    id<MTLTexture> target = drawable.texture;
-                    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-                    pass.colorAttachments[0].texture = target;
-                    pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-                    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-                    id<MTLRenderCommandEncoder> encoder = [copy renderCommandEncoderWithDescriptor:pass];
-                    [encoder setViewport:MTLViewport{ 0, 0, static_cast<double>(target.width), static_cast<double>(target.height), 0, 1 }];
-                    const bool same_size = target.width == screen.width && target.height == screen.height;
-                    draw_picture(encoder, copy_pipeline, screen, same_size ? copy_nearest : copy_linear, 0.0f, 0.0f, 1.0f, 1.0f);
-                    [encoder endEncoding];
-                    [drawable addPresentedHandler:^(id<MTLDrawable> shown) {
-                        if (shown.presentedTime <= 0)
-                            return;
-                        presentation::counters().shown.fetch_add(1, std::memory_order_relaxed);
-                        if (synthetic)
-                            vulkan::frame_generation_count().fetch_add(1, std::memory_order_relaxed);
-                        else if (generated)
-                            presentation::counters().repeated.fetch_add(1, std::memory_order_relaxed);
-                    }];
-                    if (after > 0.0)
-                        [copy presentDrawable:drawable afterMinimumDuration:after];
-                    else
-                        [copy presentDrawable:drawable];
-                    [copy addCompletedHandler:^(id<MTLCommandBuffer>) {
-                        dispatch_semaphore_signal(screens_free);
-                    }];
-                    [copy commit];
-                }
-            });
-        }
+        for (const PendingPresent &entry : pending)
+            presenter.present_async(impl, entry.screen, entry.generated, entry.synthetic, minimum_duration);
         pending.clear();
     };
 

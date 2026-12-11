@@ -383,6 +383,7 @@ struct Presenter {
     size_t next_screen = 0;
     dispatch_semaphore_t screens_free = nil;
     dispatch_queue_t present_queue = nil;
+    void present_async(MetalStateImpl &impl, id<MTLTexture> screen, bool generated, bool synthetic, double after);
 
     std::string filter = "Bilinear";
     // Interpolated and guest images can have different source resolutions.
