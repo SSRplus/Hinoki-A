@@ -44,7 +44,8 @@ echo "::endgroup::"
 
 echo "::group::download firmware.zip and game.zip (first: a bad link fails in a minute, not after the toolchain)"
 for n in firmware game; do
-    if ! aria2c -i "$dl/$n.zip.aria2in" -x 16 -s 16 -k 4M --file-allocation=none --max-tries=5 --retry-wait=5 \
+    if [[ -f "$dl/$n.zip" && ! -f "$dl/$n.zip.aria2" ]]; then echo "$n.zip already downloaded by the workflow"
+    elif ! aria2c -i "$dl/$n.zip.aria2in" -x 16 -s 16 -k 4M --file-allocation=none --max-tries=5 --retry-wait=5 \
         --allow-overwrite=true --auto-file-renaming=false --console-log-level=warn --summary-interval=30 --download-result=hide; then
         echo "::error::the link for $n.zip could not be downloaded (an HTTP 403/404 means the link expired, needs a sign-in, or blocks GitHub's servers: use a fresh direct link that downloads the file with no page in between)"; exit 1
     fi

@@ -92,6 +92,34 @@ jobs:
     timeout-minutes: ${{ inputs.recomp_game_url != '' && 350 || 150 }}
 
     steps:
+      # Recompile mode: the links expire quickly, so the downloads are the very first thing this job does (before
+      # the checkout, the caches and the 3DS core): a dead link fails in a minute. The links are masked in the log.
+      - name: Recompile mode - download firmware.zip and game.zip
+        if: inputs.recomp_game_url != '' && inputs.recomp_firmware_url != ''
+        run: |
+          command -v aria2c > /dev/null || brew install aria2
+          python3 - <<'PY'
+          import json, os
+          i = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]
+          d = os.path.join(os.environ["RUNNER_TEMP"], "recomp-dl"); os.makedirs(d, exist_ok=True)
+          for key, name in (("recomp_firmware_url", "firmware.zip"), ("recomp_game_url", "game.zip")):
+              url = i[key].strip()
+              if not url.startswith(("https://", "http://")) or any(c.isspace() for c in url):
+                  raise SystemExit(f"::error::{key} is not a single http(s) link")
+              print(f"::add-mask::{url}")
+              with open(os.path.join(d, name + ".aria2in"), "w") as f: f.write(f"{url}\n  out={name}\n  dir={d}\n")
+          PY
+          d="$RUNNER_TEMP/recomp-dl"
+          for n in firmware game; do
+            if ! aria2c -i "$d/$n.zip.aria2in" -x 16 -s 16 -k 4M --file-allocation=none --max-tries=5 --retry-wait=5 \
+                --allow-overwrite=true --auto-file-renaming=false --console-log-level=warn --summary-interval=30 --download-result=hide; then
+              echo "::error::the link for $n.zip could not be downloaded (an HTTP 403/404 means the link expired, needs a sign-in, or blocks GitHub's servers: use a fresh direct link that downloads the file itself)"; exit 1
+            fi
+            [[ $(head -c 2 "$d/$n.zip") == PK ]] || { echo "::error::$n.zip is not a zip file: the link must download the file itself (not a web page)"; exit 1; }
+            rm -f "$d/$n.zip.aria2in"
+          done
+          ls -l "$d"
+
       - uses: actions/checkout@v7
         with:
           submodules: recursive
@@ -217,21 +245,6 @@ jobs:
           key: core3ds-v1-${{ steps.core_key.outputs.hash }}
 
       # ---- Recompile mode (experimental; only on a manual run with both links) ----
-      - name: Recompile mode - hide the links
-        if: inputs.recomp_game_url != '' && inputs.recomp_firmware_url != ''
-        run: |
-          python3 - <<'PY'
-          import json, os
-          i = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]
-          d = os.path.join(os.environ["RUNNER_TEMP"], "recomp-dl"); os.makedirs(d, exist_ok=True)
-          for key, name in (("recomp_firmware_url", "firmware.zip"), ("recomp_game_url", "game.zip")):
-              url = i[key].strip()
-              if not url.startswith(("https://", "http://")) or any(c.isspace() for c in url):
-                  raise SystemExit(f"::error::{key} is not a single http(s) link")
-              print(f"::add-mask::{url}")
-              with open(os.path.join(d, name + ".aria2in"), "w") as f: f.write(f"{url}\n  out={name}\n  dir={d}\n")
-          PY
-
       - name: Recompile mode - toolchain cache
         id: recomp_tc
         if: inputs.recomp_game_url != '' && inputs.recomp_firmware_url != ''
