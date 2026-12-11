@@ -39,6 +39,7 @@ public:
     int drawable_height() const override;
     std::vector<std::string> font_dirs() const override;
     void *get_proc_address(const char *name) const override;
+    void *metal_layer() const override;
     bool make_current() override;
     void done_current() override;
     void swap_buffers() override;
@@ -52,6 +53,8 @@ private:
 
     SDL_Window *window = nullptr;
     SDL_GLContext *gl_context = nullptr;
+    // the Metal renderer's view (SDL_MetalView), made the first time it asks for a layer
+    mutable void *metal_view = nullptr;
 };
 
 } // namespace sdl_frontend

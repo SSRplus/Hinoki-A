@@ -179,6 +179,15 @@ static void set_backend_renderer(EmuEnvState &emuenv, const std::string &backend
         : renderer::Backend::Vulkan;
 #else
     emuenv.backend_renderer = renderer::Backend::Vulkan;
+#if defined(VITA3K_HAS_METAL)
+    // the native Metal renderer, asked for by the config or, on iOS, by the app for the game it starts
+    // (V3K_RENDERER=metal, from the global or per-game Renderer setting)
+    const char *renderer_env = std::getenv("V3K_RENDERER");
+    const bool metal_asked = renderer_env ? string_utils::tolower(renderer_env) == "metal"
+                                          : string_utils::toupper(backend_renderer) == "METAL";
+    if (metal_asked)
+        emuenv.backend_renderer = renderer::Backend::Metal;
+#endif
 #endif
 }
 

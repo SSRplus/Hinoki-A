@@ -311,6 +311,8 @@ int run(EmuEnvState &emuenv, app::AppSessionController &session, AppLaunchReques
             }
         } else if (emuenv.backend_renderer == renderer::Backend::Vulkan) {
             window_flags |= SDL_WINDOW_VULKAN;
+        } else if (emuenv.backend_renderer == renderer::Backend::Metal) {
+            window_flags |= SDL_WINDOW_METAL;
         }
 
         SDL_PropertiesID window_props = SDL_CreateProperties();

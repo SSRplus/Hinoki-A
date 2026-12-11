@@ -89,6 +89,15 @@ enum N3DSSettings {
         takeString(v3k_n3ds_game_setting(id, key))
     }
 
+    /// The performance profile (or Travel mode / Low Power Mode) that decides this setting for the game being
+    /// played, nil when the setting is the player's own (the core puts the profile's value over theirs at boot)
+    static func profileDeciding(_ key: String) -> String? {
+        let profile = ProcessInfo.processInfo.environment["HINOKI_3DS_PROFILE"] ?? "custom"
+        if key == "resolution_factor", profile != "custom" { return profile }
+        if key == "texture_filter", profile == "battery" { return profile }
+        return nil
+    }
+
     /// The value in effect for the game being played
     static func effective(_ key: String) -> String {
         let profile = ProcessInfo.processInfo.environment["HINOKI_3DS_PROFILE"] ?? "custom"
@@ -2731,6 +2740,11 @@ final class N3DSGameViewController: UIViewController {
         let filter = Int(N3DSSettings.effective("texture_filter")) ?? 0
         let filters = ["None", "Anime4K", "Bicubic", "ScaleForce", "xBRZ", "MMPX"].map { L($0) }
         let showsPerf = !fpsLabel.isHidden
+        // Set by the game's performance profile (or Travel mode): a choice here would be shown, then undone
+        // at the next start, so the item says what decides it instead
+        let byProfile = { (key: String) in N3DSSettings.profileDeciding(key).map { L($0.capitalized) } }
+        let resolutionProfile = byProfile("resolution_factor")
+        let filterProfile = byProfile("texture_filter")
         return [
             .init(symbol: "gauge.with.dots.needle.67percent", title: L("Performance"), active: showsPerf, section: .performance,
                   value: showsPerf ? L("On") : L("Off"), keepsOpen: true) { [weak self] in
@@ -2747,12 +2761,15 @@ final class N3DSGameViewController: UIViewController {
                   section: .performance, value: metal ? (metalFX ? L("On") : L("Off")) : metalOnly, keepsOpen: true) {
                 N3DSSettings.set("metalfx_upscale", metalFX ? "0" : "1")
             },
-            .init(symbol: "square.resize.up", title: L("Internal resolution"), active: resolution != 2, section: .performance,
-                  value: "\(resolution)×", choices: resolutions.map(N3DSResolution.label),
+            .init(symbol: "square.resize.up", title: L("Internal resolution"), active: resolution != 2, enabled: resolutionProfile == nil,
+                  section: .performance, value: resolutionProfile.map { "\(resolution)× · \($0)" } ?? "\(resolution)×",
+                  choices: resolutionProfile == nil ? resolutions.map(N3DSResolution.label) : [],
                   selectedChoice: resolutions.firstIndex(of: resolution) ?? -1,
                   choose: { [weak self] index in self?.setForThisGame("resolution_factor", String(resolutions[index])) }) {},
-            .init(symbol: "camera.filters", title: L("Texture filter"), active: filter != 0, section: .performance,
-                  value: filters[min(max(filter, 0), filters.count - 1)], choices: filters, selectedChoice: filter,
+            .init(symbol: "camera.filters", title: L("Texture filter"), active: filter != 0, enabled: filterProfile == nil,
+                  section: .performance,
+                  value: filters[min(max(filter, 0), filters.count - 1)] + (filterProfile.map { " · \($0)" } ?? ""),
+                  choices: filterProfile == nil ? filters : [], selectedChoice: filter,
                   choose: { [weak self] index in self?.setForThisGame("texture_filter", String(index)) }) {},
             .init(symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill", title: muted ? L("Unmute") : L("Mute"), active: muted,
                   section: .tools, value: muted ? L("Muted") : nil, keepsOpen: true) { [weak self] in
