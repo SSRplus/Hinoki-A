@@ -98,7 +98,7 @@ Screenshots from a real iPhone, with the games running in Hinoki.
     <td width="50%" align="center">
       <img src="dist/readme/games/danganronpa-v3.jpg" alt="Danganronpa V3: Killing Harmony running in Hinoki" width="100%"><br>
       <b>Danganronpa V3: Killing Harmony</b><br>
-      <sub>PS Vita</sub>
+      <sub>PS Vita · <code>PCSE01100</code></sub>
     </td>
     <td width="50%" align="center">
       <img src="dist/readme/games/new-super-mario-bros-2.jpg" alt="New Super Mario Bros. 2 Gold Edition running in Hinoki" width="100%"><br>
