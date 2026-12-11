@@ -103,7 +103,7 @@ Screenshots from a real iPhone, with the games running in Hinoki.
     <td width="50%" align="center">
       <img src="dist/readme/games/new-super-mario-bros-2.jpg" alt="New Super Mario Bros. 2 Gold Edition running in Hinoki" width="100%"><br>
       <b>New Super Mario Bros. 2 Gold Edition</b><br>
-      <sub>Nintendo 3DS</sub>
+      <sub>Nintendo 3DS · <code>0004000000137E00</code></sub>
     </td>
   </tr>
 </table>
