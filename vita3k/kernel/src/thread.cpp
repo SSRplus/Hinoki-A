@@ -380,6 +380,13 @@ uint32_t ThreadState::run_callback(Address callback_address, std::initializer_li
     return returned.value_or(returned_value);
 }
 
+bool ThreadState::run_native_call(Address fn) {
+    std::unique_lock<std::mutex> thread_lock(mutex);
+    write_pc(*cpu, fn);
+    write_lr(*cpu, cpu->return_pc);
+    return run_guest(thread_lock, true).has_value();
+}
+
 void ThreadState::dispatch_abort() {
     CPUState &cpu = *this->cpu;
     const uint32_t fault_addr = cpu.abort_fault_addr.load();

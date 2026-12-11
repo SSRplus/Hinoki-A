@@ -273,13 +273,9 @@ int main(int argc, char *argv[]) {
             LOG_ERROR("Requested app {} is not installed", title_id);
             continue;
         }
-        // Recompile mode (experimental, per game): the game's recompiled build runs instead of the emulator.
-        // Before the emulator's own set-up (guest memory reservation, crash session, watchdog): the build
-        // reserves its own 4 GiB and has its own window, audio and input. Closing the game ends the app
-        if (ios::recomp::wanted(title_id)) {
-            ios::recomp::run(title_id);
-            continue;
-        }
+        // Recompile mode (experimental, per game): the game starts as always, on Hinoki's own emulation, its HLE
+        // modules, renderer, audio and saves; its own code runs natively where it was recompiled
+        ios::recomp::begin_session(*emuenv, title_id);
         ios::crash::session_started(title_id, app->title);
 
         // Re-reserve guest memory before every launch, so a second session gets the same clean

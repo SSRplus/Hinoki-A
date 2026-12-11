@@ -4,12 +4,11 @@
 
 #pragma once
 
-// Recompile mode (experimental, per game): instead of emulating a game, Hinoki can run a build of it
-// that was recompiled ahead of time (the Nativ approach: the game's ARM code translated to C and
-// compiled into a native library on CI, from the player's own copy). Only that one game comes over: the
-// library is built by .ci/build-recomp-ios.sh and sits in Frameworks/libnativ_recomp.dylib, its small
-// data (memory images, launch settings) in Recomp/<title id>/ inside the app. Everything else the game
-// needs comes from Hinoki's own install: its game files (ux0/app, ux0/patch) and the system fonts (sa0).
+// Recompile mode (experimental, per game): a CPU backend. The game's own ARM code was translated to C ahead of time
+// (the Nativ recompiler, on CI, from the player's own copy) and compiled into Frameworks/libnativ_recomp.dylib. When the
+// player turns the mode on for that game, those functions run natively instead of through dynarmic; everything else
+// (graphics, sound, input, saves, files, threads, menus) is Hinoki's, served through the same HLE as always. Code
+// that was not recompiled, or that the installed game does not match, keeps running in the normal emulation.
 //
 // See DESIGN.md next to this file. Plain C for Swift; the C++ side is in namespace ios::recomp.
 
@@ -31,15 +30,21 @@ bool v3k_nrc_has_game(const char *title_id);
 
 #include <string>
 
+struct EmuEnvState;
+
 namespace ios::recomp {
 
 // The game the player asked to run in recompile mode for this launch (the library sets HINOKI_RECOMP_GAME
 // before launching), empty for none
 bool wanted(const std::string &title_id);
 
-// Runs the game in the recompiled build, on the calling (main) thread. Returns only if it could not start
-// (the reason goes to the session message); once running, closing the game ends the app.
-int run(const std::string &title_id);
+// Called at every launch before the game starts: turns the native backend on for this game when the player chose
+// recompile mode (and the recompiled build has it), off otherwise. The game itself starts as always.
+void begin_session(EmuEnvState &emuenv, const std::string &title_id);
+
+// True while recompiled code may be running: a save state cannot be made then (native C frames are not part of the
+// emulated CPU state)
+bool blocks_save_states();
 
 } // namespace ios::recomp
 #endif

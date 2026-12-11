@@ -110,6 +110,10 @@ using FuncBindingInfos = std::multimap<uint32_t, FuncBindingInfo>;
 
 using ModuleUidByNid = std::map<uint32_t, uint32_t>;
 
+// Stack size of the host thread each guest thread runs on, 0: the platform's default. Recompile mode raises it:
+// recompiled functions are C functions, and their frames are big
+inline std::atomic<size_t> g_host_thread_stack_size{ 0 };
+
 struct KernelState {
     KernelState();
 

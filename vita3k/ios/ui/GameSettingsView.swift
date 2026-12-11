@@ -546,7 +546,7 @@ struct GameSettingsView: View {
                 })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Recompile mode (experimental)")
-                        Text("Runs the version of this game that was recompiled into this app instead of emulating it. It has its own window, controls and menu, no JIT is needed, and closing the game closes Hinoki.")
+                        Text("Runs this game's own code from the version recompiled into this app, instead of emulating the CPU. Display, sound, controls, menus and saves are Hinoki's as always (same saves as normal mode). The installed game must be the same version it was recompiled from, or it falls back to normal emulation. Save states are not available in this mode.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

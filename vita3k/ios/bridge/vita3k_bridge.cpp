@@ -83,6 +83,8 @@
 #include <thread>
 #include <vector>
 
+#include "../recomp/recomp.h"
+
 namespace {
 
 // Installs touch the app list and the emulated file system, so only one runs at a time
@@ -2886,6 +2888,11 @@ bool v3k_savestate_save(const char *path, const char *build, char **message) {
     if (!emuenv || !path || emuenv->io.title_id.empty()) {
         if (message)
             *message = dup_string("No PS Vita game is running.");
+        return false;
+    }
+    if (ios::recomp::blocks_save_states()) {
+        if (message)
+            *message = dup_string("Save states are not available in Recompile mode (the game's saves are the normal Vita3K saves). Turn Recompile mode off for this game to use them.");
         return false;
     }
     const savestate::Result result = savestate::save(*emuenv, fs_utils::utf8_to_path(path), build ? build : "");

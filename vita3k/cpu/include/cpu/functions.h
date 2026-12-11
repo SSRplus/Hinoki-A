@@ -36,6 +36,10 @@ void note_guest_code_changed();
 void flush_cpu_pool();
 CPUStop run(CPUState &state);
 CPUStop step(CPUState &state);
+// A native code backend (Hinoki's recompile mode): asked before every run, it may run the guest code at the PC
+// itself (statically recompiled functions) and say why it stopped, returning true; false: the CPU runs it
+using NativeRunHook = bool (*)(CPUState &state, CPUStop &stop);
+void set_native_run_hook(NativeRunHook hook);
 // Sets up a call of fn with args: the first four in r0 to r3, the rest on the stack, and the
 // return address in LR
 void place_call(CPUState &state, Address fn, std::initializer_list<uint32_t> args);

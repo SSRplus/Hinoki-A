@@ -154,7 +154,18 @@ CPUStatePtr init_cpu(bool cpu_opt, SceUID thread_id, std::size_t processor_id, M
     return state;
 }
 
+static std::atomic<NativeRunHook> native_run_hook{ nullptr };
+
+void set_native_run_hook(NativeRunHook hook) {
+    native_run_hook.store(hook, std::memory_order_release);
+}
+
 CPUStop run(CPUState &state) {
+    if (const NativeRunHook hook = native_run_hook.load(std::memory_order_acquire)) {
+        CPUStop stop;
+        if (hook(state, stop))
+            return stop;
+    }
     return state.cpu->run();
 }
 

@@ -4,42 +4,47 @@
 
 #include "recomp.h"
 
-#include "../bridge/vita3k_bridge.h"
-#include "../ios_platform.h"
-#include "../ios_session.h"
+#include "nrc_abi.h"
 
+#include <cpu/functions.h>
+#include <cpu/state.h>
 #include <emuenv/state.h>
-#include <util/fs.h>
+#include <kernel/state.h>
+#include <kernel/thread/thread_state.h>
+#include <mem/state.h>
 #include <util/log.h>
+
+#include "../bridge/vita3k_bridge.h"
 
 #include <fmt/format.h>
 
 #include <dlfcn.h>
-#include <unistd.h>
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <string>
-#include <vector>
 
 namespace stdfs = std::filesystem;
 
+// Recompile mode: the game's own code, translated ahead of time to C and built into libnativ_recomp.dylib (see
+// DESIGN.md), runs natively where the emulator would otherwise interpret it. The library has no kernel, graphics,
+// sound, input or save system: every system call goes through Hinoki's own (the HLE modules, the renderer,
+// the audio, the file system and the saves of every other game), by running the call on the thread's emulated CPU.
+// Code that is not in the library (firmware libraries, import stubs, anything the recompiler missed) is emulated
+// as always.
+
 namespace {
 
-constexpr int NRC_API_VERSION = 1;
-
-// What the recompiled build exports (runtime/platform/ios/nrc_entry.c in the Nativ checkout)
-struct Module {
+struct Library {
     void *handle = nullptr;
-    int (*api_version)() = nullptr;
-    const char *(*title_id)() = nullptr;
-    int (*run)(const char *data_dir) = nullptr;
+    const NrcModule *mod = nullptr;
     std::string error;
 };
 
-Module g_module;
+Library g_lib;
 std::once_flag g_load_once;
 
 stdfs::path app_folder() {
@@ -49,132 +54,198 @@ stdfs::path app_folder() {
     return stdfs::path(info.dli_fname).parent_path();
 }
 
-void load_module() {
+void load_library() {
     std::call_once(g_load_once, [] {
         const stdfs::path folder = app_folder();
         if (folder.empty()) {
-            g_module.error = "Hinoki could not find its own folder.";
+            g_lib.error = "Hinoki could not find its own folder.";
             return;
         }
         const stdfs::path library = folder / "Frameworks" / "libnativ_recomp.dylib";
         std::error_code ec;
         if (!stdfs::exists(library, ec)) {
-            g_module.error = "This build of Hinoki has no recompiled game.";
+            g_lib.error = "This build of Hinoki has no recompiled game in it.";
             return;
         }
-        // RTLD_LOCAL: the library carries its own copies of SDL, FFmpeg and SPIRV-Cross, none of which may
-        // be seen by (or replace) the ones Hinoki is built with
         void *handle = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!handle) {
             const char *why = dlerror();
-            g_module.error = fmt::format("The recompiled game could not be loaded ({}).", why ? why : "unknown error");
-            LOG_ERROR("Recomp: {}", g_module.error);
+            g_lib.error = std::string("The recompiled game could not be loaded: ") + (why ? why : "unknown error");
             return;
         }
-        Module m;
-        m.handle = handle;
-        m.api_version = reinterpret_cast<int (*)()>(dlsym(handle, "nrc_api_version"));
-        m.title_id = reinterpret_cast<const char *(*)()>(dlsym(handle, "nrc_title_id"));
-        m.run = reinterpret_cast<int (*)(const char *)>(dlsym(handle, "nrc_run"));
-        if (!m.api_version || !m.title_id || !m.run || m.api_version() != NRC_API_VERSION) {
-            g_module.error = "The recompiled game in this build doesn't match the app.";
-            LOG_ERROR("Recomp: {}", g_module.error);
+        using ModuleFn = const NrcModule *(*)();
+        const auto get = reinterpret_cast<ModuleFn>(dlsym(handle, "nrc_module"));
+        const NrcModule *mod = get ? get() : nullptr;
+        if (!mod || mod->abi != NRC_ABI || mod->cpu_size != sizeof(NrcCpu)) {
+            g_lib.error = "The recompiled game was built for another version of Hinoki.";
+            dlclose(handle);
             return;
         }
-        g_module = m;
-        LOG_INFO("Recomp: loaded the build of {}", g_module.title_id());
+        g_lib.handle = handle;
+        g_lib.mod = mod;
     });
 }
 
-// Recomp/<title id> inside the app: launch.txt, build_id.txt, the memory images, the shader list
-stdfs::path bundled_data(const std::string &title_id) {
-    return app_folder() / "Recomp" / title_id;
-}
+// ---- the native backend ----
 
-// Documents/Recomp/<title id>: the folder the game runs in (its working directory): saves, settings, log
-stdfs::path work_folder(const std::string &title_id) {
-    return stdfs::path(ios::get_documents_path()) / "Recomp" / title_id;
-}
+// 0 not in this session, 1 waiting for the first recompiled function, 2 checked and running, 3 off for this session
+std::atomic<int> g_state{ 0 };
+std::mutex g_check_mutex;
+EmuEnvState *g_env = nullptr;
+bool g_initialized = false;
 
-void make_link(const stdfs::path &target, const stdfs::path &link) {
-    std::error_code ec;
-    stdfs::remove(link, ec);
-    stdfs::create_symlink(target, link, ec);
-    if (ec)
-        LOG_ERROR("Recomp: could not link {} to {}: {}", link.string(), target.string(), ec.message());
-}
+// What the library gets back with each call into the emulator
+struct ThreadContext {
+    CPUState *state;
+    ThreadState *thread;
+};
 
-// Every file of src as a link in dst (later layers replace earlier ones, as a patch replaces game files)
-void link_tree(const stdfs::path &src, const stdfs::path &dst) {
-    std::error_code ec;
-    stdfs::create_directories(dst, ec);
-    for (stdfs::recursive_directory_iterator it(src, stdfs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
-        const stdfs::path rel = stdfs::relative(it->path(), src, ec);
-        if (ec)
-            break;
-        const stdfs::path out = dst / rel;
-        if (it->is_directory(ec)) {
-            stdfs::create_directories(out, ec);
-        } else {
-            stdfs::create_directories(out.parent_path(), ec);
-            make_link(it->path(), out);
-        }
+constexpr uint32_t APSR_FLAGS = 0xF8000000u;
+
+// The library's registers into the emulated CPU
+void store_registers(CPUState &state, const NrcCpu &c) {
+    for (size_t i = 0; i < 13; i++)
+        write_reg(state, i, c.r[i]);
+    write_sp(state, c.r[13]);
+    write_lr(state, c.r[14]);
+    const uint32_t flags = (c.n << 31) | (c.z << 30) | (c.c << 29) | (c.v << 28) | (c.q << 27);
+    write_cpsr(state, (read_cpsr(state) & ~APSR_FLAGS) | flags);
+    write_fpscr(state, c.fpscr);
+    for (size_t i = 0; i < 64; i++) {
+        float f;
+        std::memcpy(&f, &c.vfp.s[i], sizeof f);
+        write_float_reg(state, i, f);
     }
 }
 
-// The game's folder as the recompiled build reads it (RECOMP_FS): fs/app0 is the game as Hinoki installed
-// it (a patch over it when there is one), fs/sa0 the system fonts from the firmware Hinoki installed.
-// Nothing is copied: they are links, so no second copy of a game that can be several GB.
-// Returns the reason when something is missing
-std::string prepare(const std::string &title_id, const stdfs::path &work) {
-    auto *emuenv = ios::get_emuenv();
-    if (!emuenv)
-        return "Hinoki is not ready yet.";
-    const stdfs::path vita_fs = emuenv->vita_fs_path.string();
-    const stdfs::path game = vita_fs / "ux0" / "app" / title_id;
-    const stdfs::path patch = vita_fs / "ux0" / "patch" / title_id;
-    const stdfs::path fonts = vita_fs / "sa0";
-    std::error_code ec;
-    if (!stdfs::is_directory(game, ec))
-        return fmt::format("{} is not installed in Hinoki.", title_id);
-
-    const stdfs::path bundle = bundled_data(title_id);
-    if (!stdfs::exists(bundle / "launch.txt", ec))
-        return "The recompiled build has no launch data in the app.";
-
-    stdfs::create_directories(work / "fs", ec);
-
-    // The build's own files: links into the app (they are only read), and launch.txt as a copy
-    // (the app folder changes when Hinoki is reinstalled, so the links are made again every time)
-    for (const auto &entry : stdfs::directory_iterator(bundle, ec)) {
-        if (!entry.is_regular_file(ec))
-            continue;
-        const std::string name = entry.path().filename().string();
-        if (name == "launch.txt" || name == "shaders.txt" || name == "build_id.txt") {
-            stdfs::copy_file(entry.path(), work / name, stdfs::copy_options::overwrite_existing, ec);
-        } else {
-            make_link(entry.path(), work / name);
-        }
+// The emulated CPU's registers into the library's
+void load_registers(CPUState &state, NrcCpu &c) {
+    for (size_t i = 0; i < 13; i++)
+        c.r[i] = read_reg(state, i);
+    c.r[13] = read_sp(state);
+    c.r[14] = read_lr(state);
+    c.r[15] = read_pc(state);
+    const uint32_t cpsr = read_cpsr(state);
+    c.n = (cpsr >> 31) & 1;
+    c.z = (cpsr >> 30) & 1;
+    c.c = (cpsr >> 29) & 1;
+    c.v = (cpsr >> 28) & 1;
+    c.q = (cpsr >> 27) & 1;
+    c.fpscr = read_fpscr(state);
+    for (size_t i = 0; i < 64; i++) {
+        const float f = read_float_reg(state, i);
+        std::memcpy(&c.vfp.s[i], &f, sizeof f);
     }
+}
 
-    // fs/app0
-    const stdfs::path app0 = work / "fs" / "app0";
-    stdfs::remove_all(app0, ec);
-    if (stdfs::is_directory(patch, ec)) {
-        link_tree(game, app0);
-        link_tree(patch, app0);
-    } else {
-        make_link(game, app0);
-    }
-    // fs/sa0
-    if (stdfs::is_directory(fonts, ec))
-        make_link(fonts, work / "fs" / "sa0");
+int host_call(void *thread, NrcCpu *c, uint32_t addr) {
+    auto *context = static_cast<ThreadContext *>(thread);
+    store_registers(*context->state, *c);
+    const bool alive = context->thread->run_native_call(addr);
+    load_registers(*context->state, *c);
+    return alive ? 0 : 1;
+}
+
+void host_log(int level, const char *text) {
+    if (level >= 2)
+        LOG_ERROR("Recomp: {}", text);
+    else if (level == 1)
+        LOG_WARN("Recomp: {}", text);
     else
-        LOG_WARN("Recomp: no system fonts in Hinoki ({}): text that uses them will be missing", fonts.string());
+        LOG_INFO("Recomp: {}", text);
+}
 
-    // Saves and settings stay in the work folder: not Hinoki's save data (a different format of a save
-    // slot would not be shared by accident)
-    return {};
+const NrcHost g_host = { NRC_ABI, &host_call, &host_log };
+
+void switch_off(const std::string &why) {
+    LOG_ERROR("Recomp: {}. The game runs in the normal emulation.", why);
+    v3k_set_session_message(("Recompile mode is off for this launch: " + why + ". The game runs normally.").c_str());
+    g_state.store(3, std::memory_order_release);
+}
+
+// Is the game installed in Hinoki the one the code was made from? (16 bytes of its code at a few hundred functions)
+// Runs once, when the first recompiled function is about to run, so the game's code is in memory by then.
+void verify(const uint8_t *mem) {
+    const NrcModule &m = *g_lib.mod;
+    uint32_t bad = 0, first_bad = 0;
+    for (uint32_t i = 0; i < m.check_count; i++) {
+        if (std::memcmp(mem + m.checks[i].addr, m.checks[i].bytes, sizeof m.checks[i].bytes) != 0) {
+            if (!bad)
+                first_bad = m.checks[i].addr;
+            bad++;
+        }
+    }
+    if (bad) {
+        switch_off(fmt::format("the installed game's code is not the one the recompiled build was made from ({} of {} samples differ, first at {:#x}; build {})",
+            bad, m.check_count, first_bad, m.build_id));
+        return;
+    }
+    LOG_INFO("Recomp: {} recompiled functions ({} code samples match the installed game, build {})", m.function_count, m.check_count, m.build_id);
+    g_state.store(2, std::memory_order_release);
+}
+
+bool native_run(CPUState &state, CPUStop &stop) {
+    const int mode = g_state.load(std::memory_order_acquire);
+    if (mode == 0 || mode == 3 || !g_lib.mod)
+        return false;
+
+    const NrcModule &m = *g_lib.mod;
+    const uint32_t cpsr = read_cpsr(state);
+    const bool thumb = (cpsr & 0x20) != 0;
+    const uint32_t addr = read_pc(state) & ~1u;
+
+    if (mode == 1) {
+        std::lock_guard<std::mutex> lock(g_check_mutex);
+        if (!g_initialized) {
+            g_initialized = true;
+            if (m.init(&g_host, state.mem->memory.get()) != 0) {
+                switch_off("the recompiled build did not start");
+                return false;
+            }
+        }
+    }
+    int arm = 0;
+    const NrcGuestFn fn = m.lookup(addr, &arm);
+    if (!fn || (arm != 0) == thumb)
+        return false;
+
+    if (mode == 1) {
+        std::lock_guard<std::mutex> lock(g_check_mutex);
+        if (g_state.load(std::memory_order_acquire) == 1)
+            verify(state.mem->memory.get());
+        if (g_state.load(std::memory_order_acquire) != 2)
+            return false;
+    }
+
+    const ThreadStatePtr thread = g_env->kernel.get_thread(state.thread_id);
+    if (!thread)
+        return false;
+    ThreadContext context{ &state, thread.get() };
+
+    NrcCpu c{};
+    load_registers(state, c);
+    m.run(&context, read_tpidruro(state), fn, &c);
+    store_registers(state, c);
+
+    stop = CPUStop{};
+    if (c.stop == 1) {
+        // the thread is ending: the loop that called us sees it
+        return true;
+    }
+    if (c.stop == 2) {
+        // an instruction the recompiler could not translate: the emulation goes on from it, in the mode of its function
+        const int where = m.mode_of(c.r[15]);
+        const bool in_thumb = where < 0 ? thumb : where == 0;
+        write_pc(state, in_thumb ? (c.r[15] | 1u) : c.r[15]);
+        return false;
+    }
+    // the function returned to its caller
+    write_pc(state, c.r[14]);
+    if ((c.r[14] & ~1u) == (state.return_pc & ~1u)) {
+        stop.returned = true;
+        return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -182,21 +253,21 @@ std::string prepare(const std::string &title_id, const stdfs::path &work) {
 extern "C" {
 
 bool v3k_nrc_available(void) {
-    load_module();
-    return g_module.handle != nullptr;
+    load_library();
+    return g_lib.mod != nullptr;
 }
 
 char *v3k_nrc_status(void) {
-    load_module();
-    if (g_module.handle)
-        return strdup(fmt::format("Recompiled build of {}", g_module.title_id()).c_str());
-    return strdup(g_module.error.c_str());
+    load_library();
+    if (g_lib.mod)
+        return strdup(fmt::format("Recompiled build of {} ({} functions)", g_lib.mod->title_id, g_lib.mod->function_count).c_str());
+    return strdup(g_lib.error.c_str());
 }
 
 bool v3k_nrc_has_game(const char *title_id) {
     if (!title_id || !*title_id || !v3k_nrc_available())
         return false;
-    return std::strcmp(g_module.title_id(), title_id) == 0 && stdfs::exists(bundled_data(title_id) / "launch.txt");
+    return std::strcmp(g_lib.mod->title_id, title_id) == 0;
 }
 
 } // extern "C"
@@ -208,25 +279,26 @@ bool wanted(const std::string &title_id) {
     return selected && title_id == selected && v3k_nrc_has_game(title_id.c_str());
 }
 
-int run(const std::string &title_id) {
-    load_module();
-    if (!g_module.handle) {
-        v3k_set_session_message(g_module.error.c_str());
-        return 1;
-    }
-    const stdfs::path work = work_folder(title_id);
-    const std::string problem = prepare(title_id, work);
-    if (!problem.empty()) {
-        LOG_ERROR("Recomp: {}", problem);
-        v3k_set_session_message(problem.c_str());
-        return 1;
-    }
-    LOG_INFO("Recomp: running {} from {} (recompiled build, no emulation)", title_id, work.string());
-    // The build takes over this thread: it makes its own window and runs until the game is closed. The
-    // library's own SDL, with its own window, audio and controller handling, not Hinoki's
-    const int result = g_module.run(work.c_str());
-    LOG_INFO("Recomp: {} returned {}", title_id, result);
-    return result;
+void begin_session(EmuEnvState &emuenv, const std::string &title_id) {
+    // every launch starts as a normal one
+    set_native_run_hook(nullptr);
+    g_state.store(0, std::memory_order_release);
+    g_initialized = false;
+    g_host_thread_stack_size.store(0, std::memory_order_relaxed);
+    if (!wanted(title_id))
+        return;
+
+    g_env = &emuenv;
+    // recompiled functions are C functions with big frames, on the host thread of the guest thread
+    g_host_thread_stack_size.store(32u * 1024 * 1024, std::memory_order_relaxed);
+    g_state.store(1, std::memory_order_release);
+    set_native_run_hook(&native_run);
+    LOG_INFO("Recomp: recompile mode for {} (the game, its saves and its settings are Hinoki's own)", title_id);
+}
+
+bool blocks_save_states() {
+    const int mode = g_state.load(std::memory_order_acquire);
+    return mode == 1 || mode == 2;
 }
 
 } // namespace ios::recomp

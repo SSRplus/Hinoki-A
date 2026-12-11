@@ -51,15 +51,15 @@ on:
         description: 'macOS machine to build on (e.g. macos-15, macos-26). Empty: the MAC_RUNNER variable, else macos-latest.'
         required: false
         default: ''
-      # Recompile mode (experimental): with both links, the game is recompiled on this run and embedded in the IPA
-      # (see vita3k/ios/recomp/DESIGN.md). The IPA then holds code made from the player's copy: it goes to a DRAFT
-      # release, never to a public artifact, and the links are hidden in the log.
+      # Recompile mode (experimental): with a game link, the game's own code is recompiled on this run and embedded in
+      # the IPA as a CPU core (see vita3k/ios/recomp/DESIGN.md); everything else stays Hinoki's. The IPA then holds code
+      # made from the player's copy: it goes to a DRAFT release, never to a public artifact, and the link is hidden in the log.
       recomp_firmware_url:
-        description: 'Recompile mode: direct download link of firmware.zip (PSVUPDAT.PUP, PSP2UPDAT.PUP)'
+        description: 'Recompile mode: not needed any more (Hinoki runs the firmware); leave empty'
         required: false
         default: ''
       recomp_game_url:
-        description: 'Recompile mode: direct download link of game.zip (app/<title id> with sce_sys/package/work.bin, and patch/<title id> if any)'
+        description: 'Recompile mode: direct download link of game.zip (app/<title id> with sce_sys/package/work.bin, and patch/<title id> if any); the game must be the version installed in Hinoki'
         required: false
         default: ''
       recomp_title:
@@ -88,21 +88,21 @@ jobs:
   ipa:
     name: Build IPA
     runs-on: ${{ inputs.runner || vars.MAC_RUNNER || 'macos-latest' }}
-    # (recompiling a game takes hours: Nativ's own workflow allows 350 minutes)
-    timeout-minutes: ${{ inputs.recomp_game_url != '' && 350 || 150 }}
+    # (recompiling only the game's own code: far shorter than Nativ's full build, but still generous)
+    timeout-minutes: ${{ inputs.recomp_game_url != '' && 240 || 150 }}
 
     steps:
       # Recompile mode: the links expire quickly, so the downloads are the very first thing this job does (before
       # the checkout, the caches and the 3DS core): a dead link fails in a minute. The links are masked in the log.
-      - name: Recompile mode - download firmware.zip and game.zip
-        if: inputs.recomp_game_url != '' && inputs.recomp_firmware_url != ''
+      - name: Recompile mode - download game.zip
+        if: inputs.recomp_game_url != ''
         run: |
           command -v aria2c > /dev/null || brew install aria2
           python3 - <<'PY'
           import json, os
           i = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["inputs"]
           d = os.path.join(os.environ["RUNNER_TEMP"], "recomp-dl"); os.makedirs(d, exist_ok=True)
-          for key, name in (("recomp_firmware_url", "firmware.zip"), ("recomp_game_url", "game.zip")):
+          for key, name in (("recomp_game_url", "game.zip"),):
               url = i[key].strip()
               if not url.startswith(("https://", "http://")) or any(c.isspace() for c in url):
                   raise SystemExit(f"::error::{key} is not a single http(s) link")
@@ -110,7 +110,7 @@ jobs:
               with open(os.path.join(d, name + ".aria2in"), "w") as f: f.write(f"{url}\n  out={name}\n  dir={d}\n")
           PY
           d="$RUNNER_TEMP/recomp-dl"
-          for n in firmware game; do
+          for n in game; do
             if ! aria2c -i "$d/$n.zip.aria2in" -x 16 -s 16 -k 4M --file-allocation=none --max-tries=5 --retry-wait=5 \
                 --allow-overwrite=true --auto-file-renaming=false --console-log-level=warn --summary-interval=30 --download-result=hide; then
               echo "::error::the link for $n.zip could not be downloaded (an HTTP 403/404 means the link expired, needs a sign-in, or blocks GitHub's servers: use a fresh direct link that downloads the file itself)"; exit 1
@@ -244,37 +244,14 @@ jobs:
           path: artifacts-3ds
           key: core3ds-v1-${{ steps.core_key.outputs.hash }}
 
-      # ---- Recompile mode (experimental; only on a manual run with both links) ----
-      - name: Recompile mode - toolchain cache
-        id: recomp_tc
-        if: inputs.recomp_game_url != '' && inputs.recomp_firmware_url != ''
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ~/toolchains/ativ-ios/SDL3
-            ~/toolchains/ativ-ios/spirv-cross
-            ~/toolchains/ativ-ios/ffmpeg
-            ~/toolchains/ativ-ios/sdl-rename.h
-          key: recomp-tc-${{ steps.paths.outputs.image }}-${{ inputs.recomp_nativ_ref }}-${{ hashFiles('vita3k/ios/recomp/nativ/**') }}
-
+      # ---- Recompile mode (experimental; only on a manual run with a game link) ----
       - name: Recompile mode - recompile the game
-        if: inputs.recomp_game_url != '' && inputs.recomp_firmware_url != ''
+        if: inputs.recomp_game_url != ''
         env:
           RECOMP_DL_DIR: ${{ runner.temp }}/recomp-dl
           RECOMP_TITLE: ${{ inputs.recomp_title }}
           RECOMP_NATIV_REF: ${{ inputs.recomp_nativ_ref }}
         run: bash ./.ci/build-recomp-ios.sh "$RUNNER_TEMP/recomp-core"
-
-      - name: Recompile mode - toolchain cache save
-        if: inputs.recomp_game_url != '' && inputs.recomp_firmware_url != '' && steps.recomp_tc.outputs.cache-hit != 'true' && success()
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ~/toolchains/ativ-ios/SDL3
-            ~/toolchains/ativ-ios/spirv-cross
-            ~/toolchains/ativ-ios/ffmpeg
-            ~/toolchains/ativ-ios/sdl-rename.h
-          key: ${{ steps.recomp_tc.outputs.cache-primary-key }}
 
       - name: Build IPA
         run: |

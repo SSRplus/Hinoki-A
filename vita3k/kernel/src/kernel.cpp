@@ -258,7 +258,18 @@ void KernelState::launch_host_thread(const ThreadStatePtr &thread) {
     params.thread = thread;
 
     params.host_may_destroy_params = SDL_CreateSemaphore(0);
-    SDL_DetachThread(SDL_CreateThread(&thread_function, thread->name.c_str(), &params));
+    if (const size_t host_thread_stack_size = g_host_thread_stack_size.load(std::memory_order_relaxed)) {
+        const SDL_PropertiesID props = SDL_CreateProperties();
+        SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_ENTRY_FUNCTION_POINTER, reinterpret_cast<void *>(&thread_function));
+        SDL_SetStringProperty(props, SDL_PROP_THREAD_CREATE_NAME_STRING, thread->name.c_str());
+        SDL_SetPointerProperty(props, SDL_PROP_THREAD_CREATE_USERDATA_POINTER, &params);
+        SDL_SetNumberProperty(props, SDL_PROP_THREAD_CREATE_STACKSIZE_NUMBER, static_cast<Sint64>(host_thread_stack_size));
+        SDL_Thread *host_thread = SDL_CreateThreadWithProperties(props);
+        SDL_DestroyProperties(props);
+        SDL_DetachThread(host_thread);
+    } else {
+        SDL_DetachThread(SDL_CreateThread(&thread_function, thread->name.c_str(), &params));
+    }
     SDL_WaitSemaphore(params.host_may_destroy_params);
     SDL_DestroySemaphore(params.host_may_destroy_params);
 }

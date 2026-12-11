@@ -110,6 +110,10 @@ struct ThreadState {
     // itself made, and returns its r0, or the exit status if the thread ends during it. With
     // fresh_vfp_state, the call starts with the FPSCR and VFP exception setting of a new thread.
     uint32_t run_callback(Address callback_address, std::initializer_list<uint32_t> args, bool fresh_vfp_state = false);
+    // Recompile mode: calls the guest code at fn (bit 0: Thumb) with the registers the CPU holds now, from native
+    // code that is running on this thread, and leaves the registers as the call ends (no context is put back).
+    // false once the thread is ending.
+    bool run_native_call(Address fn);
     // Starts the dormant thread from another thread and returns its exit status once it ends. Used
     // for module start and stop and the GXM display queue.
     uint32_t run_guest_function(SceSize args, const Ptr<void> argp = Ptr<void>{});
