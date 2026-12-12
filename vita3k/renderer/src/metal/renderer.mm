@@ -225,6 +225,11 @@ void MetalState::late_init(const Config &cfg, const std::string_view game_id, Me
     LOG_INFO("Using the Metal renderer (experimental)");
 }
 
+void MetalState::set_async_compilation(bool enable) {
+    if (impl->pipelines.async_compilation.exchange(enable) != enable)
+        LOG_INFO("Metal renderer: shaders and pipelines made {}", enable ? "in the background" : "when first drawn");
+}
+
 void MetalState::cleanup() {
     if (impl->queue) {
         // wait for what is still on the GPU

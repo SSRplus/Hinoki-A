@@ -37,6 +37,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -100,7 +101,7 @@ struct Allocation {
 // yet, a buffer of its own is made for the data.
 class TransientBuffers {
 public:
-    static constexpr uint64_t RING_SIZE = 128ull << 20;
+    static constexpr uint64_t RING_SIZE = 64ull << 20; // 128 MiB before: half of it was never needed, the rest goes to chunks
     static constexpr NSUInteger CHUNK_SIZE = 8u << 20;
 
     void init(id<MTLDevice> device);
@@ -226,10 +227,26 @@ struct VertexLayout {
     std::vector<Translated> translated;
 };
 
+// Pipelines made off the render thread (async shaders on): Metal's shader compiler took 55-130 ms
+// per shader and pipeline on the render thread (Gravity Rush), a hitch each time. The draws of a
+// pipeline still being made are skipped, as on Vulkan.
+struct AsyncPipelines {
+    struct Done {
+        uint64_t key = 0;
+        id<MTLRenderPipelineState> pipeline = nil;
+        uint64_t vertex_key = 0, fragment_key = 0;
+        id<MTLFunction> vertex = nil, fragment = nil;
+    };
+    std::mutex mutex;
+    std::condition_variable finished;
+    std::vector<Done> done;
+};
+
 class PipelineCache {
 public:
     MetalStateImpl *impl = nullptr;
     bool disk_cache_enabled = true;
+    std::atomic<bool> async_compilation{ false };
     void save_archive();
 
     // nil if it could not be made (its draws are skipped)
@@ -247,6 +264,21 @@ private:
     fs::path msl_cache_path;
     id<MTLFunction> retrieve_function(const SceGxmProgram &program, const Sha256Hash &hash, bool is_vertex, bool point_size,
         const shader::Hints &hints);
+    // The MSL of a shader (from the disk cache or translated now) and its function-cache key; false if
+    // it can't be translated
+    bool shader_source(const SceGxmProgram &program, const Sha256Hash &hash, bool is_vertex, bool point_size,
+        const shader::Hints &hints, MslShader &msl, uint64_t &key);
+    void take_finished();
+    id<MTLRenderPipelineState> wait_for_pipeline(uint64_t key);
+
+    std::shared_ptr<AsyncPipelines> async_results = std::make_shared<AsyncPipelines>();
+    std::array<dispatch_queue_t, 3> compile_queues{};
+    size_t next_compile_queue = 0;
+    std::unordered_map<uint64_t, bool> pending_pipelines;
+    // a draw may wait briefly for its pipeline (text and fades of a new scene, drawn first, would
+    // otherwise come last): at most this much per 16 ms window
+    std::chrono::steady_clock::time_point wait_window_start{};
+    std::chrono::microseconds waited_in_window{ 0 };
 
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> pipelines;
     std::unordered_map<uint64_t, bool> failed_pipelines;

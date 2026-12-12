@@ -432,8 +432,14 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
     std::vector<PendingPresent> pending;
     const auto show = [&](id<MTLTexture> texture, uint32_t part_y, uint32_t part_w, uint32_t part_h, bool generated) {
         const auto start = std::chrono::steady_clock::now();
-        // more than screen_count pictures waiting for the screen: the game is ahead of it
-        const long timed_out = dispatch_semaphore_wait(presenter.screens_free, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC));
+        // more than screen_count pictures waiting for the screen: the game is ahead of it. An
+        // in-between frame never waits for a screen: it is dropped instead. Waiting for screens to
+        // queue in-between frames held the render thread (and the game's next draws) for up to 950 ms
+        // of each second in Gravity Rush at 2x: 19-21 FPS where the game makes 30
+        const long timed_out = dispatch_semaphore_wait(presenter.screens_free,
+            generated ? DISPATCH_TIME_NOW : dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC));
+        if (generated && timed_out)
+            return false;
         presentation::counters().wait_ns.fetch_add(
             std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count(), std::memory_order_relaxed);
         if (timed_out) {
@@ -507,7 +513,6 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
         pending.clear();
     };
 
-    bool drawable_unavailable = false;
     for (unsigned i = 0; i < slots; ++i) {
         if (!between[i])
             break;
@@ -518,15 +523,14 @@ static void present_frame_impl(MetalState &state, DisplayState &display, MemStat
         @autoreleasepool {
             shown = show(between[i], 0, presenter.frame_gen->width(), presenter.frame_gen->height(), true);
         }
-        if (!shown) {
-            drawable_unavailable = true;
+        // no screen free for it: the game's own frame still goes (it was skipped too before)
+        if (!shown)
             break;
-        }
         // Submit before the next picture so a full pool of screens can make progress
         submit(command_buffer);
         command_buffer = next;
     }
-    if (!drawable_unavailable) {
+    {
         @autoreleasepool {
             if (show(source, offset_y, width, height, false)) {
                 presenter.needs_redraw = false;
