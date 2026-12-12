@@ -81,6 +81,48 @@ def trim_pack(root, title):
     say(f"modules: {' '.join(keep)} (and the game's own, from LOAD_MODULES); not recompiled: {' '.join(SKIP_MODULES)}")
 
 
+def support_update(root, title, library):
+    """The update the player's copy came with (patch/<title id> in game.zip). Nativ's pack knows the builds it was made on
+    (by the hash of the executable): the update's is added here, from the copy itself, so that the code is recompiled from
+    the updated game, the one Hinoki runs when the update is installed. Its modules, where it changes them, replace the
+    originals for the analysis. An update that leaves the executable as it was needs nothing."""
+    W = os.path.join(library, "decrypted", title)
+    patch, app0 = os.path.join(W, "patch0"), os.path.join(W, "app0")
+    pack = os.path.join(root, "packs", title, "pack.toml")
+    text = open(pack, encoding="utf-8").read()
+    m = re.search(r'^ELF = "(.*)"$', text, re.M)
+    elf = os.path.join(patch, m.group(1) if m else "eboot.bin.elf")
+    if not os.path.isdir(patch):
+        say("no update in game.zip: the game is recompiled as it is (version 1.00)")
+        return
+    if os.path.isfile(elf):
+        digest = hashlib.sha256(open(elf, "rb").read()).hexdigest()
+        if digest in text:
+            say(f"the update's executable is a version the pack knows ({digest[:12]})")
+        else:
+            text = text.rstrip("\n") + '\n\n[versions."update"]\nsha256 = "%s"\nstatus = "supported"\n' % digest
+            # (the pack's seeds name functions of the original executable: in another build they are other addresses, and
+            # a function the analysis does not find simply stays emulated)
+            s = re.search(r'^FUNCTION_SEEDS = "(.*)"$', text, re.M)
+            if s:
+                keep = [x for x in s.group(1).split() if not 0x81000000 <= int(x.split(":")[0], 16) < 0x88000000]
+                text = text.replace(s.group(0), 'FUNCTION_SEEDS = "%s"' % " ".join(keep))
+            open(pack, "w", encoding="utf-8", newline="\n").write(text)
+            say(f"the update changes the executable: recompiling the updated game (sha256 {digest[:12]})")
+    else:
+        say("the update does not change the executable")
+    n = 0
+    for d, _sub, names in os.walk(patch):
+        for name in names:
+            if name.endswith(".elf"):
+                rel = os.path.relpath(os.path.join(d, name), patch)
+                if os.path.isfile(os.path.join(app0, rel)):
+                    shutil.copyfile(os.path.join(d, name), os.path.join(app0, rel))
+                    n += 1
+    if n:
+        say(f"{n} of the game's module(s) are the update's")
+
+
 def elf_segments(path):
     """(bytes, [(vaddr, file offset, filesz, memsz)]) of a 32-bit ELF's loadable segments"""
     d = open(path, "rb").read()
@@ -200,6 +242,7 @@ def main():
     trim_pack(root, title)
     b.add_game(os.path.abspath(o.game), os.environ["ATIV_DUMP"])
     shutil.rmtree(o.game, ignore_errors=True)
+    support_update(root, title, os.environ["ATIV_DUMP"])
     say("::endgroup::")
     for step in ("import", "analyze", "recompile"):
         say(f"::group::{step}")
