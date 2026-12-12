@@ -176,11 +176,17 @@ std::atomic<int> g_mod_state[MAX_MODS];
 uint32_t module_base_for(const std::string &path) {
     if (g_state.load(std::memory_order_acquire) == 0 || !g_lib.mod)
         return 0;
-    std::string name = path.substr(path.find_last_of("/:\\") == std::string::npos ? 0 : path.find_last_of("/:\\") + 1);
-    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    std::string p = path;
+    std::transform(p.begin(), p.end(), p.begin(), [](unsigned char ch) { return ch == '\\' ? '/' : static_cast<char>(std::tolower(ch)); });
+    const auto ends_with = [&](const std::string &tail) {
+        return p.size() >= tail.size() && p.compare(p.size() - tail.size(), tail.size(), tail) == 0;
+    };
     for (uint32_t i = 0; i < g_lib.mod->mod_count; i++) {
         const NrcModInfo &mi = g_lib.mod->mods[i];
-        if (mi.file[0] && name == mi.file)
+        if (!mi.file[0])
+            continue;
+        const std::string file = mi.file;
+        if (p == file || ends_with("/" + file) || ends_with(":" + file))
             return mi.base;
     }
     return 0;
