@@ -108,3 +108,27 @@
 "Launch link copied" = "Launch link copied";
 "Open Shortcuts" = "Open Shortcuts";
 "vita3k://launch/%@ is on the clipboard. In Shortcuts, add the Open URLs action, paste the link, then tap Share › Add to Home Screen and pick the game's icon. Vita3K also lists your recent games when you long-press its icon." = "vita3k://launch/%@ is on the clipboard. In Shortcuts, add the Open URLs action, paste the link, then tap Share › Add to Home Screen and pick the game's icon. Vita3K also lists your recent games when you long-press its icon.";
+
+/* 3DS controller mapping */
+"Analog sticks" = "Analog sticks";
+"Controller mapping" = "Controller mapping";
+"Default" = "Default";
+"Guide, quick-state chords and the fast-forward shortcut keep their existing bindings." = "Guide, quick-state chords and the fast-forward shortcut keep their existing bindings.";
+"Invert C-stick Y" = "Invert C-stick Y";
+"Invert Circle Pad Y" = "Invert Circle Pad Y";
+"Physical buttons" = "Physical buttons";
+"Reset controller mapping" = "Reset controller mapping";
+"Swap Circle Pad and C-stick" = "Swap Circle Pad and C-stick";
+"Unassigned" = "Unassigned";
+"Use a touch layout for this game" = "Use a touch layout for this game";
+"With the game layout on, use Edit layout from the in-game menu to move or resize its touch controls." = "With the game layout on, use Edit layout from the in-game menu to move or resize its touch controls.";
+"Keep and preload shaders" = "Keep and preload shaders";
+"D-pad up" = "D-pad up";
+"D-pad down" = "D-pad down";
+"D-pad left" = "D-pad left";
+"D-pad right" = "D-pad right";
+"Start / Menu" = "Start / Menu";
+"Select / Options" = "Select / Options";
+"Select" = "Select";
+"Start" = "Start";
+"JIT ready" = "JIT ready";

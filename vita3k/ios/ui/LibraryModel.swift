@@ -400,8 +400,11 @@ final class LibraryModel: ObservableObject {
     /// Asks the attached JIT script for executable memory, then reports whether JIT is ready.
     /// The debugger pauses the whole app while it works, so the overlay is shown first.
     func setUpJIT(completion: @escaping (Bool) -> Void) {
-        settingUpJIT = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+        // already under way (the launch-time setup, or a game tapped meanwhile): report when that one ends
+        guard !settingUpJIT else { waitForJIT(completion: completion); return }
+        withAnimation(.easeOut(duration: 0.25)) { settingUpJIT = true }
+        // long enough for the card to be on screen before the debugger pauses the app
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
             v3k_jit_request()
             self.waitForJIT(completion: completion)
         }
@@ -413,8 +416,8 @@ final class LibraryModel: ObservableObject {
                 self.waitForJIT(completion: completion)
                 return
             }
-            self.settingUpJIT = false
             self.reload()
+            withAnimation(.easeInOut(duration: 0.45)) { self.settingUpJIT = false }
             completion(self.jitEnabled)
         }
     }

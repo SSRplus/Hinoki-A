@@ -20,9 +20,7 @@
 #include <util/align.h>
 #include <util/log.h>
 
-#include <chrono>
 #include <cstring>
-#include <thread>
 
 namespace renderer::metal {
 
@@ -43,16 +41,23 @@ Allocation TransientBuffers::allocate(uint32_t size, uint32_t alignment) {
     if (size == 0)
         size = 4;
 
+    // Out of ring space: sub-allocated from a chunk of its own, given back with the command buffer
+    // that uses it (one buffer per allocation cost a Metal allocation per draw)
     const auto make_own = [&]() {
-        id<MTLBuffer> buffer = [device newBufferWithLength:size options:shared_options];
-        if (!buffer) {
-            LOG_ERROR("Metal: could not allocate {} bytes for draw data", size);
-            return;
+        uint64_t offset = align(static_cast<uint64_t>(chunk_used), static_cast<uint64_t>(alignment));
+        if (!chunk || offset + size > chunk.length) {
+            chunk = [device newBufferWithLength:std::max<NSUInteger>(CHUNK_SIZE, size) options:shared_options];
+            if (!chunk) {
+                LOG_ERROR("Metal: could not allocate {} bytes for draw data", size);
+                return;
+            }
+            overflow.push_back(chunk);
+            offset = 0;
         }
-        overflow.push_back(buffer);
-        result.buffer = buffer;
-        result.offset = 0;
-        result.data = static_cast<uint8_t *>(buffer.contents);
+        chunk_used = offset + size;
+        result.buffer = chunk;
+        result.offset = static_cast<uint32_t>(offset);
+        result.data = static_cast<uint8_t *>(chunk.contents) + offset;
     };
 
     if (!ring || size > RING_SIZE / 4) {
@@ -71,21 +76,11 @@ Allocation TransientBuffers::allocate(uint32_t size, uint32_t alignment) {
     const uint64_t new_head = head + skipped + size;
 
     if (new_head - done->load(std::memory_order_acquire) > RING_SIZE) {
-        // the GPU still reads the part of the ring this would overwrite
-        if (new_head - RING_SIZE > committed) {
-            // and it isn't even committed: no waiting can free it
-            make_own();
-            return result;
-        }
-        const auto give_up = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-        while (new_head - done->load(std::memory_order_acquire) > RING_SIZE) {
-            if (std::chrono::steady_clock::now() > give_up) {
-                LOG_WARN_ONCE("Metal: the draw data ring stayed full, using separate buffers");
-                make_own();
-                return result;
-            }
-            std::this_thread::sleep_for(std::chrono::microseconds(200));
-        }
+        // the GPU still reads the part of the ring this would overwrite: no waiting for it (that
+        // stalled the render thread), the data goes to a chunk of its own
+        LOG_INFO_ONCE("Metal: the draw data ring is in use by the GPU, using extra chunks");
+        make_own();
+        return result;
     }
 
     head = new_head;
@@ -108,6 +103,9 @@ void TransientBuffers::attach(id<MTLCommandBuffer> command_buffer) {
     auto finished = done;
     __block std::vector<id<MTLBuffer>> own = std::move(overflow);
     overflow.clear();
+    // the chunk belongs to this command buffer now
+    chunk = nil;
+    chunk_used = 0;
     [command_buffer addCompletedHandler:^(id<MTLCommandBuffer>) {
         uint64_t previous = finished->load(std::memory_order_relaxed);
         while (previous < position && !finished->compare_exchange_weak(previous, position, std::memory_order_release))
@@ -118,6 +116,8 @@ void TransientBuffers::attach(id<MTLCommandBuffer> command_buffer) {
 
 void TransientBuffers::cleanup() {
     ring = nil;
+    chunk = nil;
+    chunk_used = 0;
     overflow.clear();
 }
 

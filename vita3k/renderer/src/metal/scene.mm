@@ -165,6 +165,24 @@ static void set_context_impl(MetalContext &context, MemState &mem, MetalRenderTa
         sync_viewport_flat(context);
 }
 
+id<MTLBuffer> VisibilityPool::take(id<MTLDevice> device) {
+    {
+        const std::lock_guard lock(mutex);
+        if (!free.empty()) {
+            id<MTLBuffer> buffer = free.back();
+            free.pop_back();
+            return buffer;
+        }
+    }
+    return [device newBufferWithLength:MetalContextImpl::VISIBILITY_SLOTS * 8 options:MTLResourceStorageModeShared];
+}
+
+void VisibilityPool::give_back(id<MTLBuffer> buffer) {
+    const std::lock_guard lock(mutex);
+    if (buffer && free.size() < 8)
+        free.push_back(buffer);
+}
+
 void MetalContextImpl::begin_pass(bool maskupdate) {
     if (encoder || !command_buffer)
         return;
@@ -185,6 +203,7 @@ void MetalContextImpl::begin_pass(bool maskupdate) {
         [encoder setFrontFacingWinding:MTLWindingCounterClockwise];
         bound_pipeline = nil;
         bound_depth_stencil = nil;
+        bound = EncoderBindings{};
         return;
     }
     in_mask_pass = false;
@@ -217,7 +236,7 @@ void MetalContextImpl::begin_pass(bool maskupdate) {
     pass_counts_samples = false;
     if (visibility_address) {
         if (!visibility_results)
-            visibility_results = [impl().device newBufferWithLength:VISIBILITY_SLOTS * 8 options:MTLResourceStorageModeShared];
+            visibility_results = visibility_pool->take(impl().device);
         pass.visibilityResultBuffer = visibility_results;
         pass_counts_samples = visibility_results != nil;
     }
@@ -231,6 +250,7 @@ void MetalContextImpl::begin_pass(bool maskupdate) {
     [encoder setFrontFacingWinding:MTLWindingCounterClockwise];
     bound_pipeline = nil;
     bound_depth_stencil = nil;
+    bound = EncoderBindings{};
 }
 
 void MetalContextImpl::end_pass() {
@@ -258,28 +278,37 @@ static void end_scene_impl(MetalContext &context) {
         ctx.copy_buffer = nil;
     }
     impl.transient.attach(ctx.command_buffer);
-    [ctx.command_buffer commit];
     if (!ctx.visibility_slots.empty()) {
-        // the game reads the counts once the scene is done: wait for the GPU, then write them as the
-        // Vulkan renderer's reduction does (increment: the samples add up; set: 1 once any is visible)
-        [ctx.command_buffer waitUntilCompleted];
-        const uint64_t *counts = static_cast<const uint64_t *>(ctx.visibility_results.contents);
-        std::map<Address, uint32_t> values;
-        for (size_t slot = 0; slot < ctx.visibility_slots.size(); slot++) {
-            const MetalContextImpl::VisibilitySlot &query = ctx.visibility_slots[slot];
-            uint32_t &value = values[query.word];
-            const uint32_t samples = static_cast<uint32_t>(std::min<uint64_t>(counts[slot], UINT32_MAX));
-            if (query.increment)
-                value += samples;
-            else if (samples)
-                value = 1;
-        }
-        for (const auto &[word, value] : values) {
-            if (uint32_t *target = Ptr<uint32_t>(word).get(context.mem))
-                *target = value;
-        }
+        // The counts reach the game once the GPU is done with the scene, as the Vulkan renderer's
+        // reduction does (increment: the samples add up; set: 1 once any is visible). Waiting for the
+        // GPU here instead stalled the render thread at every scene with a query.
+        __block std::vector<MetalContextImpl::VisibilitySlot> slots = std::move(ctx.visibility_slots);
         ctx.visibility_slots.clear();
+        id<MTLBuffer> results = ctx.visibility_results;
+        ctx.visibility_results = nil;
+        std::shared_ptr<VisibilityPool> pool = ctx.visibility_pool;
+        MemState *mem = &context.mem;
+        [ctx.command_buffer addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            if (done.status == MTLCommandBufferStatusCompleted) {
+                const uint64_t *counts = static_cast<const uint64_t *>(results.contents);
+                std::map<Address, uint32_t> values;
+                for (size_t slot = 0; slot < slots.size(); slot++) {
+                    uint32_t &value = values[slots[slot].word];
+                    const uint32_t samples = static_cast<uint32_t>(std::min<uint64_t>(counts[slot], UINT32_MAX));
+                    if (slots[slot].increment)
+                        value += samples;
+                    else if (samples)
+                        value = 1;
+                }
+                for (const auto &[word, value] : values) {
+                    if (uint32_t *target = Ptr<uint32_t>(word).get(*mem))
+                        *target = value;
+                }
+            }
+            pool->give_back(results);
+        }];
     }
+    [ctx.command_buffer commit];
     ctx.command_buffer = nil;
 
     MetalRenderTarget *rt = ctx.render_target;
@@ -535,21 +564,27 @@ static void draw_impl(MetalContext &context, SceGxmPrimitiveType type, SceGxmInd
         ctx.bound_depth_stencil = depth_stencil;
     }
 
-    // fixed function state
-    switch (record.cull_mode) {
-    case SCE_GXM_CULL_CW:
-        [encoder setCullMode:MTLCullModeBack];
-        break;
-    case SCE_GXM_CULL_CCW:
-        [encoder setCullMode:MTLCullModeFront];
-        break;
-    default:
-        [encoder setCullMode:MTLCullModeNone];
-        break;
+    // fixed function state (only what changed is given to the encoder)
+    EncoderBindings &bound = ctx.bound;
+    {
+        const MTLCullMode cull = record.cull_mode == SCE_GXM_CULL_CW ? MTLCullModeBack
+            : record.cull_mode == SCE_GXM_CULL_CCW                   ? MTLCullModeFront
+                                                                     : MTLCullModeNone;
+        if (bound.cull != static_cast<int>(cull)) {
+            [encoder setCullMode:cull];
+            bound.cull = static_cast<int>(cull);
+        }
     }
     const bool lines = record.front_polygon_mode == SCE_GXM_POLYGON_MODE_LINE || record.front_polygon_mode == SCE_GXM_POLYGON_MODE_TRIANGLE_LINE;
-    [encoder setTriangleFillMode:lines ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
-    [encoder setViewport:ctx.viewport];
+    if (bound.fill != static_cast<int>(lines)) {
+        [encoder setTriangleFillMode:lines ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
+        bound.fill = static_cast<int>(lines);
+    }
+    if (!bound.has_viewport || std::memcmp(&bound.viewport, &ctx.viewport, sizeof(MTLViewport)) != 0) {
+        [encoder setViewport:ctx.viewport];
+        bound.viewport = ctx.viewport;
+        bound.has_viewport = true;
+    }
     {
         // Metal wants the scissor inside the attachments
         MTLScissorRect scissor = ctx.scissor;
@@ -562,17 +597,32 @@ static void draw_impl(MetalContext &context, SceGxmPrimitiveType type, SceGxmInd
             clear_streams(record);
             return;
         }
-        [encoder setScissorRect:scissor];
+        if (!bound.has_scissor || std::memcmp(&bound.scissor, &scissor, sizeof(MTLScissorRect)) != 0) {
+            [encoder setScissorRect:scissor];
+            bound.scissor = scissor;
+            bound.has_scissor = true;
+        }
     }
-    if (!maskupdate)
-        [encoder setDepthBias:static_cast<float>(record.depth_bias_unit)
-                   slopeScale:static_cast<float>(record.depth_bias_slope) * context.state.res_multiplier
-                        clamp:0.0f];
-    if (record.two_sided == SCE_GXM_TWO_SIDED_ENABLED) {
+    if (!maskupdate) {
+        const float bias_unit = static_cast<float>(record.depth_bias_unit);
+        const float bias_slope = static_cast<float>(record.depth_bias_slope) * context.state.res_multiplier;
+        if (!bound.has_bias || bound.bias[0] != bias_unit || bound.bias[1] != bias_slope) {
+            [encoder setDepthBias:bias_unit slopeScale:bias_slope clamp:0.0f];
+            bound.bias[0] = bias_unit;
+            bound.bias[1] = bias_slope;
+            bound.has_bias = true;
+        }
+    }
+    {
         // GXM gives its front two-sided state to clockwise triangles (see retrieve_depth_stencil)
-        [encoder setStencilFrontReferenceValue:record.back_stencil_state_values.ref backReferenceValue:record.front_stencil_state_values.ref];
-    } else {
-        [encoder setStencilReferenceValue:record.front_stencil_state_values.ref];
+        const bool two_sided = record.two_sided == SCE_GXM_TWO_SIDED_ENABLED;
+        const int64_t front = two_sided ? record.back_stencil_state_values.ref : record.front_stencil_state_values.ref;
+        const int64_t back = record.front_stencil_state_values.ref;
+        if (bound.stencil_front != front || bound.stencil_back != back) {
+            [encoder setStencilFrontReferenceValue:static_cast<uint32_t>(front) backReferenceValue:static_cast<uint32_t>(back)];
+            bound.stencil_front = front;
+            bound.stencil_back = back;
+        }
     }
 
     // the renderer's own uniform blocks
@@ -635,16 +685,34 @@ static void draw_impl(MetalContext &context, SceGxmPrimitiveType type, SceGxmInd
         const uint16_t vertex_textures = vertex_program.renderer_data->texture_count;
         const uint16_t fragment_textures = gxm_fragment_program.renderer_data->texture_count;
         for (uint16_t i = 0; i < vertex_textures && i < 16; i++) {
-            [encoder setVertexTexture:ctx.vertex_textures[i] ? ctx.vertex_textures[i] : impl.default_texture atIndex:i];
-            [encoder setVertexSamplerState:ctx.vertex_samplers[i] ? ctx.vertex_samplers[i] : impl.default_sampler atIndex:i];
+            id<MTLTexture> texture = ctx.vertex_textures[i] ? ctx.vertex_textures[i] : impl.default_texture;
+            id<MTLSamplerState> sampler = ctx.vertex_samplers[i] ? ctx.vertex_samplers[i] : impl.default_sampler;
+            if (bound.vertex_textures[i] != (__bridge const void *)texture) {
+                [encoder setVertexTexture:texture atIndex:i];
+                bound.vertex_textures[i] = (__bridge const void *)texture;
+            }
+            if (bound.vertex_samplers[i] != (__bridge const void *)sampler) {
+                [encoder setVertexSamplerState:sampler atIndex:i];
+                bound.vertex_samplers[i] = (__bridge const void *)sampler;
+            }
         }
         for (uint16_t i = 0; i < fragment_textures && i < 16; i++) {
-            [encoder setFragmentTexture:ctx.fragment_textures[i] ? ctx.fragment_textures[i] : impl.default_texture atIndex:i];
-            [encoder setFragmentSamplerState:ctx.fragment_samplers[i] ? ctx.fragment_samplers[i] : impl.default_sampler atIndex:i];
+            id<MTLTexture> texture = ctx.fragment_textures[i] ? ctx.fragment_textures[i] : impl.default_texture;
+            id<MTLSamplerState> sampler = ctx.fragment_samplers[i] ? ctx.fragment_samplers[i] : impl.default_sampler;
+            if (bound.fragment_textures[i] != (__bridge const void *)texture) {
+                [encoder setFragmentTexture:texture atIndex:i];
+                bound.fragment_textures[i] = (__bridge const void *)texture;
+            }
+            if (bound.fragment_samplers[i] != (__bridge const void *)sampler) {
+                [encoder setFragmentSamplerState:sampler atIndex:i];
+                bound.fragment_samplers[i] = (__bridge const void *)sampler;
+            }
         }
         // the mask the fragment programs test (mask updates draw into it instead)
-        if (!maskupdate && ctx.mask_texture)
+        if (!maskupdate && ctx.mask_texture && bound.mask != (__bridge const void *)ctx.mask_texture) {
             [encoder setFragmentTexture:ctx.mask_texture atIndex:FRAGMENT_MASK_TEXTURE];
+            bound.mask = (__bridge const void *)ctx.mask_texture;
+        }
     }
 
     // indices: only the vertex range the draw uses is copied, the indices are rebased on its first
@@ -741,18 +809,33 @@ static void draw_impl(MetalContext &context, SceGxmPrimitiveType type, SceGxmInd
         info.data = nullptr;
         info.size = 0;
     }
+    // the same buffer at another offset (the ring, mostly) only needs the offset changed
+    const auto bind_vertex_buffer = [&](id<MTLBuffer> buffer, NSUInteger offset, NSUInteger index) {
+        if (index < bound.vertex_buffers.size() && bound.vertex_buffers[index] == (__bridge const void *)buffer) {
+            if (bound.vertex_offsets[index] != offset) {
+                [encoder setVertexBufferOffset:offset atIndex:index];
+                bound.vertex_offsets[index] = offset;
+            }
+            return;
+        }
+        [encoder setVertexBuffer:buffer offset:offset atIndex:index];
+        if (index < bound.vertex_buffers.size()) {
+            bound.vertex_buffers[index] = (__bridge const void *)buffer;
+            bound.vertex_offsets[index] = offset;
+        }
+    };
     for (uint32_t i = 0; i < SCE_GXM_MAX_VERTEX_STREAMS; i++) {
         if (stream_buffers[i])
-            [encoder setVertexBuffer:stream_buffers[i] offset:stream_offsets[i] atIndex:i];
+            bind_vertex_buffer(stream_buffers[i], stream_offsets[i], i);
     }
     for (size_t t = 0; t < layout.translated.size(); t++) {
         const VertexLayout::Translated &translated = layout.translated[t];
         const uint32_t s = translated.stream;
         if (stream_buffers[s] && translated.delta < stream_sizes[s]) {
-            [encoder setVertexBuffer:stream_buffers[s] offset:stream_offsets[s] + translated.delta atIndex:FIRST_TRANSLATED_BINDING + t];
+            bind_vertex_buffer(stream_buffers[s], stream_offsets[s] + translated.delta, FIRST_TRANSLATED_BINDING + t);
         } else {
             const Allocation empty = impl.transient.allocate(64);
-            [encoder setVertexBuffer:empty.buffer offset:empty.offset atIndex:FIRST_TRANSLATED_BINDING + t];
+            bind_vertex_buffer(empty.buffer, empty.offset, FIRST_TRANSLATED_BINDING + t);
         }
     }
 

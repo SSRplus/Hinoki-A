@@ -37,6 +37,12 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+#if defined(__APPLE__)
+#include <dlfcn.h>
+#include <pthread.h>
+
+#include <string>
+#endif
 
 constexpr uint32_t STANDARD_PAGE_SIZE = KiB(4);
 constexpr size_t TOTAL_MEM_SIZE = GiB(4);
@@ -884,6 +890,26 @@ static void signal_handler(int sig, siginfo_t *info, void *uct) noexcept {
     LOG_CRITICAL("Unhandled {} {} 0x{:X} (guest address 0x{:X}){} by code at 0x{:X} (called from 0x{:X}), signal {} code {}",
         is_executing ? "execution" : (is_writing ? "write" : "read"),
         "at", fault, guest, guest ? "" : ": outside guest memory", fault_pc, fault_lr, sig, info->si_code);
+#if defined(__APPLE__)
+    {
+        // Which library and function the code is in, and on which thread: a raw address in a
+        // system library can't be told apart afterwards (the shared cache moves at each boot)
+        const auto describe = [](uintptr_t address) -> std::string {
+            Dl_info where{};
+            if (!address || !dladdr(reinterpret_cast<void *>(address), &where) || !where.dli_fname)
+                return "unknown";
+            const char *image = strrchr(where.dli_fname, '/');
+            image = image ? image + 1 : where.dli_fname;
+            if (where.dli_sname)
+                return fmt::format("{}`{} +0x{:X}", image, where.dli_sname, address - reinterpret_cast<uintptr_t>(where.dli_saddr));
+            return fmt::format("{} +0x{:X}", image, address - reinterpret_cast<uintptr_t>(where.dli_fbase));
+        };
+        char thread_name[64] = {};
+        pthread_getname_np(pthread_self(), thread_name, sizeof(thread_name));
+        LOG_CRITICAL("The fault was in {} (called from {}), thread \"{}\"", describe(fault_pc), describe(fault_lr),
+            thread_name[0] ? thread_name : "unnamed");
+    }
+#endif
     if (auto logger = spdlog::default_logger())
         logger->flush();
     raise(SIGTRAP);

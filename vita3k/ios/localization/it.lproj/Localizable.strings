@@ -1242,3 +1242,26 @@
 "That save state is empty or damaged." = "Quello stato salvato è vuoto o danneggiato.";
 "That save state was made by a different version of the 3DS core and can't be loaded." = "Quello stato salvato è stato creato da un'altra versione del core 3DS e non può essere caricato.";
 "Running inside LiveContainer: enable JIT from LiveContainer or StikDebug. For StikDebug, turn on Use LiveContainer's Bundle ID in LiveContainer's settings." = "In esecuzione dentro LiveContainer: attiva il JIT da LiveContainer o StikDebug. Per StikDebug, attiva Use LiveContainer's Bundle ID nelle impostazioni di LiveContainer.";
+
+/* 3DS controller mapping */
+"Analog sticks" = "Levette analogiche";
+"Controller mapping" = "Mappatura del controller";
+"Default" = "Predefinito";
+"Guide, quick-state chords and the fast-forward shortcut keep their existing bindings." = "Il tasto Guide, le combinazioni per lo stato rapido e la scorciatoia per l'avanti veloce restano invariati.";
+"Invert C-stick Y" = "Inverti asse Y del C-Stick";
+"Invert Circle Pad Y" = "Inverti asse Y del Circle Pad";
+"Physical buttons" = "Tasti fisici";
+"Reset controller mapping" = "Ripristina mappatura del controller";
+"Swap Circle Pad and C-stick" = "Scambia Circle Pad e C-Stick";
+"Unassigned" = "Non assegnato";
+"Use a touch layout for this game" = "Usa un layout touch per questo gioco";
+"With the game layout on, use Edit layout from the in-game menu to move or resize its touch controls." = "Con il layout del gioco attivo, usa Modifica layout dal menu di gioco per spostare o ridimensionare i controlli touch.";
+"Keep and preload shaders" = "Conserva e precarica gli shader";
+"D-pad up" = "Croce su";
+"D-pad down" = "Croce giù";
+"D-pad left" = "Croce sinistra";
+"D-pad right" = "Croce destra";
+"Start / Menu" = "Start / Menu";
+"Select / Options" = "Select / Opzioni";
+"Select" = "Select";
+"JIT ready" = "JIT pronto";

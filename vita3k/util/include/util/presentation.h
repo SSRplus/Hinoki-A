@@ -45,6 +45,12 @@ inline std::atomic<unsigned> &refresh_hz() {
     return value;
 }
 
+// Zero selects the automatic native Metal frame generation target.
+inline std::atomic<unsigned> &metal_target_hz() {
+    static std::atomic<unsigned> value{ 0 };
+    return value;
+}
+
 // The game is shown on a TV or other display (iOS TV mode): every frame queued for the display adds
 // latency on top of the stream to it, so at most one frame waits for the screen and a newer frame
 // replaces rather than queues behind it
@@ -61,6 +67,7 @@ struct Counters {
     std::atomic<uint64_t> wait_ns{ 0 };
     std::atomic<uint64_t> longest_gap_us{ 0 };
     std::atomic<uint64_t> uneven{ 0 };
+    std::atomic<uint64_t> repeated{ 0 };
 };
 
 inline Counters &counters() {

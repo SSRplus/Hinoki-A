@@ -22,6 +22,7 @@
 #include <renderer/shaders.h>
 #include <shader/spirv_recompiler.h>
 #include <util/align.h>
+#include <util/fs.h>
 #include <util/log.h>
 
 #include <xxh3.h>
@@ -29,12 +30,68 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 
 namespace renderer::metal {
 
 static bool precise_math_asked() {
     const char *env = getenv("V3K_PRECISE_SHADER_MATH");
     return env && env[0] == '1';
+}
+
+// The translated MSL of each shader is kept on disk (the SPIR-V cache's sibling): a game's second
+// boot skips the GXP -> SPIR-V -> MSL work. The compiled pipelines are cached by iOS itself (Metal's
+// own shader cache). MTLBinaryArchive was tried for that and removed: it was the likely cause of a
+// crash inside Metal (a null read on its background queue right after a pipeline was made).
+void PipelineCache::init_archive() {
+    if (archive_initialized || !disk_cache_enabled || impl->state.shaders_path.empty())
+        return;
+    archive_initialized = true;
+    msl_cache_path = impl->state.shaders_path / fmt::format("metal-1-{}-{}", shader::CURRENT_VERSION, impl->state.get_features_mask());
+    std::error_code ec;
+    fs::create_directories(msl_cache_path, ec);
+    if (ec)
+        msl_cache_path.clear();
+}
+
+void PipelineCache::save_archive() {
+}
+
+id<MTLRenderPipelineState> PipelineCache::make_pipeline(MTLRenderPipelineDescriptor *descriptor, NSError **error) {
+    return [impl->device newRenderPipelineStateWithDescriptor:descriptor error:error];
+}
+
+static MslShader read_msl(const fs::path &path) {
+    if (path.empty())
+        return {};
+    std::error_code ec;
+    const auto size = fs::file_size(path, ec);
+    if (ec || size > (4u << 20))
+        return {};
+    std::ifstream file(path, std::ios::binary);
+    MslShader shader;
+    char precise{}, invariant{};
+    if (!file.get(precise) || !file.get(invariant) || !std::getline(file, shader.entry) || shader.entry.empty()
+        || precise > 1 || invariant > 1)
+        return {};
+    shader.needs_precise_math = precise != 0;
+    shader.uses_invariance = invariant != 0;
+    shader.source.assign(std::istreambuf_iterator<char>(file), {});
+    return shader;
+}
+
+static void write_msl(const fs::path &path, const MslShader &shader) {
+    auto temporary = path;
+    temporary += ".tmp";
+    std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+    file.put(shader.needs_precise_math).put(shader.uses_invariance);
+    file << shader.entry << '\n' << shader.source;
+    file.close();
+    if (file) {
+        std::error_code ec;
+        fs::rename(temporary, path, ec);
+    }
 }
 
 // ---------------------------------------------------------------- vertex input
@@ -252,11 +309,46 @@ const VertexLayout &PipelineCache::vertex_layout(const SceGxmVertexProgram &vert
 
 // ---------------------------------------------------------------- shaders
 
+static id<MTLFunction> compile_function(id<MTLDevice> device, const MslShader &msl, NSError **error) {
+    MTLCompileOptions *options = [MTLCompileOptions new];
+    options.languageVersion = MTLLanguageVersion2_4;
+    options.fastMathEnabled = !(msl.needs_precise_math || precise_math_asked());
+    options.preserveInvariance = msl.uses_invariance;
+    NSString *source = [NSString stringWithUTF8String:msl.source.c_str()];
+    id<MTLLibrary> library = source ? [device newLibraryWithSource:source options:options error:error] : nil;
+    return [library newFunctionWithName:[NSString stringWithUTF8String:msl.entry.c_str()]];
+}
+
+static uint64_t function_key(const Sha256Hash &hash, bool is_vertex, bool point_size) {
+    const uint64_t key = XXH3_64bits(hash.data(), hash.size());
+    return key * 4 + (is_vertex ? 2 : 0) + (point_size ? 1 : 0);
+}
+
+bool PipelineCache::shader_source(const SceGxmProgram &program, const Sha256Hash &hash, bool is_vertex, bool point_size,
+    const shader::Hints &hints, MslShader &msl, uint64_t &key) {
+    key = function_key(hash, is_vertex, point_size);
+    MetalState &state = impl->state;
+    init_archive();
+    const auto path = msl_cache_path.empty() ? fs::path{} : msl_cache_path / fmt::format("{:016x}.msl", key);
+    msl = read_msl(path);
+    if (!msl.source.empty())
+        return true;
+    const std::string version = fmt::format("mtl{}", shader::CURRENT_VERSION);
+    const std::vector<uint32_t> spirv = load_spirv_shader(program, state.features, true, hints, false,
+        state.shaders_path, state.shaders_log_path, version, disk_cache_enabled);
+    msl = translate_to_msl(spirv, is_vertex, point_size);
+    if (!msl.error.empty()) {
+        LOG_ERROR("Metal: could not translate {} shader {}: {}", is_vertex ? "vertex" : "fragment", hex_string(hash), msl.error);
+        return false;
+    }
+    if (!path.empty())
+        write_msl(path, msl);
+    return true;
+}
+
 id<MTLFunction> PipelineCache::retrieve_function(const SceGxmProgram &program, const Sha256Hash &hash, bool is_vertex, bool point_size,
     const shader::Hints &hints) {
-    uint64_t key = XXH3_64bits(hash.data(), hash.size());
-    key = key * 4 + (is_vertex ? 2 : 0) + (point_size ? 1 : 0);
-
+    const uint64_t key = function_key(hash, is_vertex, point_size);
     if (const auto found = functions.find(key); found != functions.end())
         return found->second;
     if (failed_functions.contains(key))
@@ -265,29 +357,34 @@ id<MTLFunction> PipelineCache::retrieve_function(const SceGxmProgram &program, c
     MetalState &state = impl->state;
     const auto start = std::chrono::steady_clock::now();
 
-    const std::string version = fmt::format("mtl{}", shader::CURRENT_VERSION);
-    const std::vector<uint32_t> spirv = load_spirv_shader(program, state.features, true, hints, false,
-        state.shaders_path, state.shaders_log_path, version, true);
-
-    const MslShader msl = translate_to_msl(spirv, is_vertex, point_size);
+    init_archive();
+    const auto path = msl_cache_path.empty() ? fs::path{} : msl_cache_path / fmt::format("{:016x}.msl", key);
+    const auto translate = [&]() {
+        const std::string version = fmt::format("mtl{}", shader::CURRENT_VERSION);
+        const std::vector<uint32_t> spirv = load_spirv_shader(program, state.features, true, hints, false,
+            state.shaders_path, state.shaders_log_path, version, disk_cache_enabled);
+        return translate_to_msl(spirv, is_vertex, point_size);
+    };
+    MslShader msl = read_msl(path);
+    const bool from_disk = !msl.source.empty();
+    if (!from_disk)
+        msl = translate();
     if (!msl.error.empty()) {
         LOG_ERROR("Metal: could not translate {} shader {}: {}", is_vertex ? "vertex" : "fragment", hex_string(hash), msl.error);
         failed_functions[key] = true;
         return nil;
     }
 
-    MTLCompileOptions *options = [MTLCompileOptions new];
-    options.languageVersion = MTLLanguageVersion2_4;
-    // Like MoltenVK's fast math "on demand": fast unless the shader asks for exact math (vertex
-    // programs do, see spirv_recompiler.cpp) or the game asked for precise math
-    options.fastMathEnabled = !(msl.needs_precise_math || precise_math_asked());
-    if (msl.uses_invariance)
-        options.preserveInvariance = YES;
-
     NSError *error = nil;
-    NSString *source = [NSString stringWithUTF8String:msl.source.c_str()];
-    id<MTLLibrary> library = [impl->device newLibraryWithSource:source options:options error:&error];
-    if (!library) {
+    id<MTLFunction> function = compile_function(impl->device, msl, &error);
+    bool refreshed = !from_disk;
+    if (!function && from_disk) {
+        msl = translate();
+        if (msl.error.empty())
+            function = compile_function(impl->device, msl, &error);
+        refreshed = true;
+    }
+    if (!function) {
         const char *message = error ? error.localizedDescription.UTF8String : "unknown error";
         LOG_ERROR("Metal: could not compile {} shader {}: {}", is_vertex ? "vertex" : "fragment", hex_string(hash), message ? message : "");
         static int dumped = 0;
@@ -297,20 +394,37 @@ id<MTLFunction> PipelineCache::retrieve_function(const SceGxmProgram &program, c
         return nil;
     }
 
-    id<MTLFunction> function = [library newFunctionWithName:[NSString stringWithUTF8String:msl.entry.c_str()]];
-    if (!function) {
-        LOG_ERROR("Metal: shader {} has no function {}", hex_string(hash), msl.entry);
-        failed_functions[key] = true;
-        return nil;
-    }
-
     const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
     if (took > 50)
         LOG_INFO("Metal: {} shader {} took {} ms", is_vertex ? "vertex" : "fragment", hex_string(hash), took);
 
     functions[key] = function;
+    if (refreshed && !path.empty())
+        write_msl(path, msl);
     state.shaders_count_compiled++;
     return function;
+}
+
+// What the compile queues finished: into the caches (render thread only)
+void PipelineCache::take_finished() {
+    std::vector<AsyncPipelines::Done> done;
+    {
+        const std::lock_guard lock(async_results->mutex);
+        if (async_results->done.empty())
+            return;
+        done.swap(async_results->done);
+    }
+    for (auto &entry : done) {
+        pending_pipelines.erase(entry.key);
+        if (entry.vertex)
+            functions[entry.vertex_key] = entry.vertex;
+        if (entry.fragment)
+            functions[entry.fragment_key] = entry.fragment;
+        if (entry.pipeline)
+            pipelines[entry.key] = entry.pipeline;
+        else
+            failed_pipelines[entry.key] = true;
+    }
 }
 
 // ---------------------------------------------------------------- pipelines
@@ -324,6 +438,33 @@ static MTLPrimitiveTopologyClass topology_class(SceGxmPrimitiveType type) {
     default:
         return MTLPrimitiveTopologyClassTriangle;
     }
+}
+
+// A pipeline still being made: wait a little for it (bounded per 16 ms), else skip the draw
+id<MTLRenderPipelineState> PipelineCache::wait_for_pipeline(uint64_t key) {
+    using namespace std::chrono;
+    const auto now = steady_clock::now();
+    if (now - wait_window_start > milliseconds(16)) {
+        wait_window_start = now;
+        waited_in_window = microseconds(0);
+    }
+    constexpr auto budget = microseconds(4000);
+    if (waited_in_window < budget) {
+        const auto deadline = now + std::min(microseconds(2000), budget - waited_in_window);
+        std::unique_lock lock(async_results->mutex);
+        async_results->finished.wait_until(lock, deadline, [&] {
+            for (const auto &entry : async_results->done)
+                if (entry.key == key)
+                    return true;
+            return false;
+        });
+        lock.unlock();
+        waited_in_window += duration_cast<microseconds>(steady_clock::now() - now);
+        take_finished();
+    }
+    if (const auto found = pipelines.find(key); found != pipelines.end())
+        return found->second;
+    return nil;
 }
 
 id<MTLRenderPipelineState> PipelineCache::retrieve(MetalContext &context, SceGxmPrimitiveType type, MemState &mem) {
@@ -354,10 +495,16 @@ id<MTLRenderPipelineState> PipelineCache::retrieve(MetalContext &context, SceGxm
     key ^= static_cast<uint64_t>(ctx.color_format) << 40;
     key ^= vulkan::metal_realign_aligned_streams() ? 0x5bd1e995ULL : 0;
 
+    // read once: the setting may change from another thread
+    const bool async = async_compilation.load(std::memory_order_relaxed);
+    if (async)
+        take_finished();
     if (const auto found = pipelines.find(key); found != pipelines.end())
         return found->second;
     if (failed_pipelines.contains(key))
         return nil;
+    if (pending_pipelines.contains(key))
+        return wait_for_pipeline(key);
 
     // the hints the shaders are made with (see the Vulkan renderer's retrieve_pipeline)
     context.shader_hints.color_format = record.color_surface.colorFormat;
@@ -371,19 +518,50 @@ id<MTLRenderPipelineState> PipelineCache::retrieve(MetalContext &context, SceGxm
     // the vertex input first, in case symbols are stripped (as the Vulkan renderer does)
     const VertexLayout &input = vertex_layout(vertex_program_gxm);
 
-    id<MTLFunction> vertex_function = retrieve_function(*vertex_gxp, vertex_program_gxm.renderer_data->hash, true, points, context.shader_hints);
     const bool maskupdate = fragment_program_gxm.is_maskupdate;
     const bool fragment_disabled = !maskupdate && (record.front_side_fragment_program_mode == SCE_GXM_FRAGMENT_PROGRAM_DISABLED || fragment_gxp->has_no_effect());
-    id<MTLFunction> fragment_function = nil;
-    if (!fragment_disabled)
-        fragment_function = retrieve_function(*fragment_gxp, fragment_program.hash, false, false, context.shader_hints);
-    else if (impl->state.features.use_mask_bit)
-        // depth-only draws still need the mask test before depth/stencil updates (as on Vulkan)
-        fragment_function = mask_test_function();
 
-    if (!vertex_function || (!fragment_disabled && !fragment_function)) {
-        failed_pipelines[key] = true;
-        return nil;
+    // Async: the shaders' MSL is made here (guest memory is only read on this thread), the compile
+    // and the pipeline on a compile queue
+    id<MTLFunction> vertex_function = nil;
+    id<MTLFunction> fragment_function = nil;
+    MslShader vertex_msl, fragment_msl;
+    uint64_t vertex_key = 0, fragment_key = 0;
+    if (async) {
+        vertex_key = function_key(vertex_program_gxm.renderer_data->hash, true, points);
+        if (const auto found = functions.find(vertex_key); found != functions.end())
+            vertex_function = found->second;
+        else if (failed_functions.contains(vertex_key)
+            || !shader_source(*vertex_gxp, vertex_program_gxm.renderer_data->hash, true, points, context.shader_hints, vertex_msl, vertex_key)) {
+            failed_functions[vertex_key] = true;
+            failed_pipelines[key] = true;
+            return nil;
+        }
+        if (!fragment_disabled) {
+            fragment_key = function_key(fragment_program.hash, false, false);
+            if (const auto found = functions.find(fragment_key); found != functions.end())
+                fragment_function = found->second;
+            else if (failed_functions.contains(fragment_key)
+                || !shader_source(*fragment_gxp, fragment_program.hash, false, false, context.shader_hints, fragment_msl, fragment_key)) {
+                failed_functions[fragment_key] = true;
+                failed_pipelines[key] = true;
+                return nil;
+            }
+        } else if (impl->state.features.use_mask_bit) {
+            fragment_function = mask_test_function();
+        }
+    } else {
+        vertex_function = retrieve_function(*vertex_gxp, vertex_program_gxm.renderer_data->hash, true, points, context.shader_hints);
+        if (!fragment_disabled)
+            fragment_function = retrieve_function(*fragment_gxp, fragment_program.hash, false, false, context.shader_hints);
+        else if (impl->state.features.use_mask_bit)
+            // depth-only draws still need the mask test before depth/stencil updates (as on Vulkan)
+            fragment_function = mask_test_function();
+
+        if (!vertex_function || (!fragment_disabled && !fragment_function)) {
+            failed_pipelines[key] = true;
+            return nil;
+        }
     }
 
     MTLRenderPipelineDescriptor *descriptor = [MTLRenderPipelineDescriptor new];
@@ -429,9 +607,62 @@ id<MTLRenderPipelineState> PipelineCache::retrieve(MetalContext &context, SceGxm
     descriptor.depthAttachmentPixelFormat = maskupdate ? MTLPixelFormatInvalid : MTLPixelFormatDepth32Float_Stencil8;
     descriptor.stencilAttachmentPixelFormat = maskupdate ? MTLPixelFormatInvalid : MTLPixelFormatDepth32Float_Stencil8;
 
+    if (async) {
+        if (!compile_queues[0]) {
+            for (auto &queue : compile_queues)
+                queue = dispatch_queue_create("Vita Metal shaders", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+        }
+        dispatch_queue_t queue = compile_queues[next_compile_queue++ % compile_queues.size()];
+        id<MTLDevice> device = impl->device;
+        std::shared_ptr<AsyncPipelines> results = async_results;
+        const bool need_vertex = !vertex_function, need_fragment = !fragment_disabled && !fragment_function;
+        const Sha256Hash vertex_hash = vertex_program_gxm.renderer_data->hash, fragment_hash = fragment_program.hash;
+        pending_pipelines[key] = true;
+        dispatch_async(queue, ^{
+            @autoreleasepool {
+                const auto start = std::chrono::steady_clock::now();
+                AsyncPipelines::Done done;
+                done.key = key;
+                NSError *error = nil;
+                if (need_vertex) {
+                    done.vertex = compile_function(device, vertex_msl, &error);
+                    done.vertex_key = vertex_key;
+                    if (done.vertex)
+                        descriptor.vertexFunction = done.vertex;
+                    else
+                        LOG_ERROR("Metal: could not compile vertex shader {}: {}", hex_string(vertex_hash), error ? error.localizedDescription.UTF8String : "unknown error");
+                }
+                if (need_fragment) {
+                    done.fragment = compile_function(device, fragment_msl, &error);
+                    done.fragment_key = fragment_key;
+                    if (done.fragment)
+                        descriptor.fragmentFunction = done.fragment;
+                    else
+                        LOG_ERROR("Metal: could not compile fragment shader {}: {}", hex_string(fragment_hash), error ? error.localizedDescription.UTF8String : "unknown error");
+                }
+                if (descriptor.vertexFunction && (!need_fragment || done.fragment)) {
+                    done.pipeline = [device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+                    if (!done.pipeline)
+                        LOG_ERROR("Metal: could not make a pipeline (vertex shader {}, fragment shader {}): {}",
+                            hex_string(vertex_hash), hex_string(fragment_hash), error ? error.localizedDescription.UTF8String : "unknown error");
+                }
+                const auto took = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+                if (took > 150)
+                    LOG_INFO("Metal: a pipeline took {} ms (made in the background)", took);
+                {
+                    const std::lock_guard lock(results->mutex);
+                    results->done.push_back(std::move(done));
+                }
+                results->finished.notify_all();
+            }
+        });
+        impl->state.shaders_count_compiled++;
+        return wait_for_pipeline(key);
+    }
+
     const auto start = std::chrono::steady_clock::now();
     NSError *error = nil;
-    id<MTLRenderPipelineState> pipeline = [impl->device newRenderPipelineStateWithDescriptor:descriptor error:&error];
+    id<MTLRenderPipelineState> pipeline = make_pipeline(descriptor, &error);
     if (!pipeline) {
         const char *message = error ? error.localizedDescription.UTF8String : "unknown error";
         LOG_ERROR("Metal: could not make a pipeline (vertex shader {}, fragment shader {}): {}",
@@ -534,6 +765,16 @@ id<MTLDepthStencilState> PipelineCache::no_depth_stencil() {
 }
 
 void PipelineCache::cleanup() {
+    // what the compile queues still make goes nowhere (a new result list for the next game)
+    for (auto &queue : compile_queues) {
+        if (queue)
+            dispatch_sync(queue, ^{});
+        queue = nil;
+    }
+    async_results = std::make_shared<AsyncPipelines>();
+    pending_pipelines.clear();
+    archive_initialized = false;
+    msl_cache_path.clear();
     pipelines.clear();
     failed_pipelines.clear();
     depth_stencils.clear();

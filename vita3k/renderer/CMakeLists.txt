@@ -73,6 +73,7 @@ if(IOS)
 		src/metal/buffers.mm
 		src/metal/formats.mm
 		src/metal/frame_generation.mm
+		src/metal/overlay.mm
 		src/metal/pipeline.mm
 		src/metal/present.mm
 		src/metal/renderer.mm

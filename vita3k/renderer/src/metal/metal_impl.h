@@ -1,3 +1,4 @@
+// clang-format Language: Cpp
 // Vita3K emulator project
 // Copyright (C) 2026 Vita3K team
 //
@@ -36,16 +37,22 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <overlay/controls.h>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #import <dispatch/dispatch.h>
+
+namespace overlay {
+class display_manager;
+}
 
 // The frame generation switches, shared with the Vulkan renderer (renderer/vulkan/frame_generation.h,
 // declared here to keep its Vulkan headers out)
@@ -94,7 +101,8 @@ struct Allocation {
 // yet, a buffer of its own is made for the data.
 class TransientBuffers {
 public:
-    static constexpr uint64_t RING_SIZE = 96ull << 20;
+    static constexpr uint64_t RING_SIZE = 64ull << 20; // 128 MiB before: half of it was never needed, the rest goes to chunks
+    static constexpr NSUInteger CHUNK_SIZE = 8u << 20;
 
     void init(id<MTLDevice> device);
     Allocation allocate(uint32_t size, uint32_t alignment = 16);
@@ -112,8 +120,10 @@ private:
     uint64_t committed = 0;
     // head of the last command buffer the GPU finished
     std::shared_ptr<std::atomic<uint64_t>> done = std::make_shared<std::atomic<uint64_t>>(0);
-    // buffers made when the ring was full
+    // chunks made when the ring was full (given back with the next command buffer)
     std::vector<id<MTLBuffer>> overflow;
+    id<MTLBuffer> chunk = nil;
+    uint64_t chunk_used = 0;
 };
 
 // ---------------------------------------------------------------- surfaces (surface.mm)
@@ -189,6 +199,11 @@ public:
     void cleanup();
     // the surface with another format (sRGB or not, same texel size) and swizzle
     id<MTLTexture> view_of(ColorSurface &surface, MTLPixelFormat format, const vk::ComponentMapping &swizzle);
+
+private:
+    // Screenshots can select a surface from outside the render thread.
+    std::mutex color_mutex;
+    std::mutex view_mutex;
 };
 
 // ---------------------------------------------------------------- pipelines (pipeline.mm)
@@ -212,9 +227,27 @@ struct VertexLayout {
     std::vector<Translated> translated;
 };
 
+// Pipelines made off the render thread (async shaders on): Metal's shader compiler took 55-130 ms
+// per shader and pipeline on the render thread (Gravity Rush), a hitch each time. The draws of a
+// pipeline still being made are skipped, as on Vulkan.
+struct AsyncPipelines {
+    struct Done {
+        uint64_t key = 0;
+        id<MTLRenderPipelineState> pipeline = nil;
+        uint64_t vertex_key = 0, fragment_key = 0;
+        id<MTLFunction> vertex = nil, fragment = nil;
+    };
+    std::mutex mutex;
+    std::condition_variable finished;
+    std::vector<Done> done;
+};
+
 class PipelineCache {
 public:
     MetalStateImpl *impl = nullptr;
+    bool disk_cache_enabled = true;
+    std::atomic<bool> async_compilation{ false };
+    void save_archive();
 
     // nil if it could not be made (its draws are skipped)
     id<MTLRenderPipelineState> retrieve(MetalContext &context, SceGxmPrimitiveType type, MemState &mem);
@@ -225,8 +258,27 @@ public:
     void cleanup();
 
 private:
+    void init_archive();
+    id<MTLRenderPipelineState> make_pipeline(MTLRenderPipelineDescriptor *descriptor, NSError **error);
+    bool archive_initialized = false;
+    fs::path msl_cache_path;
     id<MTLFunction> retrieve_function(const SceGxmProgram &program, const Sha256Hash &hash, bool is_vertex, bool point_size,
         const shader::Hints &hints);
+    // The MSL of a shader (from the disk cache or translated now) and its function-cache key; false if
+    // it can't be translated
+    bool shader_source(const SceGxmProgram &program, const Sha256Hash &hash, bool is_vertex, bool point_size,
+        const shader::Hints &hints, MslShader &msl, uint64_t &key);
+    void take_finished();
+    id<MTLRenderPipelineState> wait_for_pipeline(uint64_t key);
+
+    std::shared_ptr<AsyncPipelines> async_results = std::make_shared<AsyncPipelines>();
+    std::array<dispatch_queue_t, 3> compile_queues{};
+    size_t next_compile_queue = 0;
+    std::unordered_map<uint64_t, bool> pending_pipelines;
+    // a draw may wait briefly for its pipeline (text and fades of a new scene, drawn first, would
+    // otherwise come last): at most this much per 16 ms window
+    std::chrono::steady_clock::time_point wait_window_start{};
+    std::chrono::microseconds waited_in_window{ 0 };
 
     std::unordered_map<uint64_t, id<MTLRenderPipelineState>> pipelines;
     std::unordered_map<uint64_t, bool> failed_pipelines;
@@ -271,12 +323,11 @@ public:
     explicit MetalFrameGenerator(MetalStateImpl &impl);
     bool ready() const { return ok; }
     // notes a new game frame; how many in-between frames fit the pace (see the Vulkan renderer)
-    unsigned new_frame(std::chrono::steady_clock::time_point now, unsigned refresh_hz);
-    // keeps the frame (a part of `source`) and makes up to two in-between frames, in showing order
-    std::array<id<MTLTexture>, 2> record(id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
-        uint32_t offset_y, uint32_t width, uint32_t height, unsigned generated_count);
-    // time between the frames of a group, in seconds
-    double presentation_interval_s(unsigned frame_count, unsigned refresh_hz) const;
+    unsigned new_frame(std::chrono::steady_clock::time_point now, unsigned refresh_hz, unsigned target_hz);
+    // Keeps the frame and makes up to three in-between frames, in showing order.
+    static constexpr unsigned max_generated = 3;
+    std::array<id<MTLTexture>, max_generated> record(id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
+        uint32_t offset_y, uint32_t width, uint32_t height, unsigned generated_count, bool &interpolated);
     void reset();
     uint32_t width() const { return hist_w; }
     uint32_t height() const { return hist_h; }
@@ -288,7 +339,7 @@ private:
     id<MTLSamplerState> sampler = nil;
     std::array<id<MTLTexture>, 2> hist{}, luma1{}, luma0{};
     id<MTLTexture> field0 = nil, field1 = nil, field2 = nil;
-    std::array<id<MTLTexture>, 2> intermediate{};
+    std::array<id<MTLTexture>, max_generated> intermediate{};
     uint32_t hist_w = 0, hist_h = 0, l1_w = 0, l1_h = 0, l0_w = 0, l0_h = 0;
     int newest = 0;
     bool history_valid = false;
@@ -302,6 +353,9 @@ private:
     double interval_ms = 0.0;
     bool repeat_current = false;
     unsigned phases = 1;
+    double slot_credit = 0.0;
+    unsigned previous_target = 0;
+    unsigned frames_without_slots = 0;
     bool active = false;
     int in_range_run = 0;
     int out_of_range_run = 0;
@@ -315,6 +369,13 @@ private:
 
 // ---------------------------------------------------------------- presentation (present.mm)
 
+struct SpatialScaler {
+    id<MTLFXSpatialScaler> scaler = nil;
+    id<MTLTexture> scaler_input = nil;
+    id<MTLTexture> scaler_output = nil;
+    uint32_t scaler_in_w = 0, scaler_in_h = 0, scaler_out_w = 0, scaler_out_h = 0;
+};
+
 struct Presenter {
     CAMetalLayer *layer = nil;
     // drawing into the screen (its own format) and into RGBA8 textures
@@ -322,30 +383,59 @@ struct Presenter {
     id<MTLRenderPipelineState> pipeline_rgba = nil;
     id<MTLSamplerState> nearest = nil;
     id<MTLSamplerState> linear = nil;
-    dispatch_semaphore_t frames_in_flight = nil;
+    id<MTLRenderPipelineState> overlay_pipeline = nil;
+    id<MTLTexture> overlay_empty_image = nil;
+    id<MTLTexture> overlay_empty_font = nil;
+    overlay::resource_config overlay_resources;
+    bool overlay_resources_loaded = false;
+    struct OverlayImage {
+        id<MTLTexture> texture = nil;
+        const uint8_t *pixels = nullptr;
+        uint64_t frame = 0;
+    };
+    std::unordered_map<const overlay::image_info_base *, OverlayImage> overlay_images;
+    std::unordered_map<const overlay::font *, id<MTLTexture>> overlay_fonts;
 
-    // a frame drawn by render_frame, shown by swap_window
-    id<CAMetalDrawable> drawable = nil;
-    id<MTLCommandBuffer> command_buffer = nil;
+    // The completion semaphore bounds the number of uploads still read by the GPU.
+    static constexpr size_t max_in_flight = 3;
+    std::array<dispatch_semaphore_t, max_in_flight> frames_in_flight{};
+    std::array<id<MTLTexture>, max_in_flight> memory_frames{};
+    // Overlay draws can run between guest scenes. Keep their uploads out of the guest draw ring.
+    struct OverlayVertices {
+        id<MTLBuffer> buffer = nil;
+        NSUInteger used = 0;
+    };
+    std::array<OverlayVertices, max_in_flight> overlay_vertices{};
+    size_t next_upload = 0;
 
-    // the game's frame when it is not a surface the GPU drew (read from guest memory)
-    id<MTLTexture> memory_frame = nil;
+    // Screen-sized pictures waiting for the presentation queue (which waits for drawables, so the
+    // render thread doesn't). screens_free counts those not in use.
+    static constexpr size_t screen_count = 4;
+    std::array<id<MTLTexture>, screen_count> screens{};
+    size_t next_screen = 0;
+    dispatch_semaphore_t screens_free = nil;
+    dispatch_queue_t present_queue = nil;
+    void present_async(MetalStateImpl &impl, id<MTLTexture> screen, bool generated, bool synthetic, double after);
 
     std::string filter = "Bilinear";
-    // MetalFX spatial upscaling (the MetalFX screen filter)
-    id<MTLFXSpatialScaler> scaler = nil;
-    id<MTLTexture> scaler_input = nil;
-    id<MTLTexture> scaler_output = nil;
-    uint32_t scaler_in_w = 0, scaler_in_h = 0, scaler_out_w = 0, scaler_out_h = 0;
+    // Interpolated and guest images can have different source resolutions.
+    std::array<SpatialScaler, 2> scalers{};
     bool metalfx_failed = false;
 
     // frame generation (made the first time it is on)
     std::unique_ptr<MetalFrameGenerator> frame_gen;
     std::chrono::steady_clock::time_point last_source_time{};
+    std::chrono::steady_clock::time_point last_present{};
+    bool drew_overlay = false;
+    bool needs_redraw = true;
 
     bool init(MetalStateImpl &impl);
     void cleanup();
 };
+
+bool init_overlay_pipeline(MetalStateImpl &impl, MTLPixelFormat format);
+void draw_overlays(MetalStateImpl &impl, id<MTLRenderCommandEncoder> encoder,
+    overlay::display_manager &manager, const DisplayState &display);
 
 struct MetalStateImpl;
 // render_frame: the game's frame to the screen
@@ -389,8 +479,41 @@ struct MetalRenderTargetImpl {
     uint32_t base_height = 0;
 };
 
+// Result buffers of visibility queries: one per scene that counts samples, back here once the
+// counts are read (on Metal's completion thread)
+struct VisibilityPool {
+    std::mutex mutex;
+    std::vector<id<MTLBuffer>> free;
+    id<MTLBuffer> take(id<MTLDevice> device);
+    void give_back(id<MTLBuffer> buffer);
+};
+
+// What the render command encoder was given, to skip setting it again (reset with each encoder).
+// Objects are compared by address: the command buffer keeps what it was given alive, so an address
+// can't be reused by another object while the encoder lives.
+struct EncoderBindings {
+    int cull = -1;
+    int fill = -1;
+    bool has_viewport = false;
+    MTLViewport viewport{};
+    bool has_scissor = false;
+    MTLScissorRect scissor{};
+    bool has_bias = false;
+    float bias[2]{};
+    int64_t stencil_front = -1;
+    int64_t stencil_back = -1;
+    std::array<const void *, 16> vertex_textures{};
+    std::array<const void *, 16> vertex_samplers{};
+    std::array<const void *, 16> fragment_textures{};
+    std::array<const void *, 16> fragment_samplers{};
+    const void *mask = nullptr;
+    std::array<const void *, 32> vertex_buffers{};
+    std::array<NSUInteger, 32> vertex_offsets{};
+};
+
 struct MetalContextImpl {
     MetalState &state;
+    EncoderBindings bound;
 
     MetalRenderTarget *render_target = nullptr;
 
@@ -450,6 +573,7 @@ struct MetalContextImpl {
     // one slot of 8 bytes per draw that counts samples, in the scene's order
     static constexpr uint32_t VISIBILITY_SLOTS = 8192;
     id<MTLBuffer> visibility_results = nil;
+    std::shared_ptr<VisibilityPool> visibility_pool = std::make_shared<VisibilityPool>();
     struct VisibilitySlot {
         Address word;
         bool increment;

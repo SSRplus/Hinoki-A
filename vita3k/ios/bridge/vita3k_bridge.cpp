@@ -2567,6 +2567,10 @@ bool v3k_frame_generation_enabled(void) {
     return renderer::vulkan::frame_generation_enabled().load(std::memory_order_relaxed);
 }
 
+void v3k_set_metal_frame_generation_target(unsigned hz) {
+    presentation::metal_target_hz().store(hz == 60 || hz == 90 || hz == 120 ? hz : 0, std::memory_order_relaxed);
+}
+
 void v3k_set_frame_generation_continuous(bool continuous) {
     renderer::vulkan::frame_generation_continuous().store(continuous, std::memory_order_relaxed);
     LOG_INFO("Frame generation mode: {}", continuous ? "continuous" : "adaptive");

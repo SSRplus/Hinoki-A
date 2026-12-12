@@ -77,6 +77,39 @@ Every game you add lands in one library, and Hinoki starts the right emulator fo
 | ✅ **Knows your games** | Games with known issues get recommended settings automatically from an online fixes list ([`dist/game-fixes.txt`](dist/game-fixes.txt)). |
 | 🌍 **In your language** | English, Spanish, French, German, Italian, Brazilian Portuguese, Simplified Chinese and Japanese. |
 
+## Games running on Hinoki
+
+Screenshots from a real iPhone, with the games running in Hinoki.
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="dist/readme/games/persona-4-golden.jpg" alt="Persona 4 Golden running in Hinoki" width="100%"><br>
+      <b>Persona 4 Golden</b><br>
+      <sub>PS Vita · <code>PCSE00120</code></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="dist/readme/games/madden-nfl-13.jpg" alt="Madden NFL 13 running in Hinoki" width="100%"><br>
+      <b>Madden NFL 13</b><br>
+      <sub>PS Vita · <code>PCSE00084</code></sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="dist/readme/games/danganronpa-v3.jpg" alt="Danganronpa V3: Killing Harmony running in Hinoki" width="100%"><br>
+      <b>Danganronpa V3: Killing Harmony</b><br>
+      <sub>PS Vita · <code>PCSE01100</code></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="dist/readme/games/new-super-mario-bros-2.jpg" alt="New Super Mario Bros. 2 Gold Edition running in Hinoki" width="100%"><br>
+      <b>New Super Mario Bros. 2 Gold Edition</b><br>
+      <sub>Nintendo 3DS · <code>0004000000137E00</code></sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Requirements
 
 - iPhone or iPad with an **A12 chip or newer**, on **iOS 16 or later** (iOS 16 support is experimental)

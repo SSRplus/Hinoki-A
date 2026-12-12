@@ -79,6 +79,7 @@ struct LibraryView: View {
     @ObservedObject private var updater = Updater.shared
     @State private var signingWarning: String?
     @State private var showingTrophies = false
+    @State private var showJITReady = false
     @State private var showingSetupGuide = false
     @State private var showingWhatsNew = false
     @AppStorage("v3k.vitaHome") private var vitaHome = false
@@ -215,6 +216,22 @@ struct LibraryView: View {
 
                 if model.settingUpJIT {
                     JITSetupOverlay(progress: model.jitProgress, target: model.jitTarget)
+                        .transition(.opacity.combined(with: .scale(scale: 1.04)))
+                        .zIndex(2)
+                }
+
+                if showJITReady {
+                    JITReadyToast()
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                        .zIndex(3)
+                }
+            }
+            .onValueChange(of: model.jitEnabled) { was, now in
+                guard now, !was else { return }
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.45, dampingFraction: 0.8).delay(0.25)) { showJITReady = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                    withAnimation(.easeIn(duration: 0.35)) { showJITReady = false }
                 }
             }
             .navigationTitle("Hinoki")
@@ -646,6 +663,25 @@ struct EmptyLibrary: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 30)
+    }
+}
+
+/// A short "JIT ready" at the top when JIT comes on, so the switch into a usable library is felt
+struct JITReadyToast: View {
+    var body: some View {
+        VStack {
+            Label("JIT ready", systemImage: "bolt.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(Capsule(style: .continuous).fill(.ultraThinMaterial))
+                .overlay(Capsule(style: .continuous).stroke(Theme.accent.opacity(0.6), lineWidth: 1))
+                .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+                .padding(.top, 12)
+            Spacer()
+        }
+        .allowsHitTesting(false)
     }
 }
 

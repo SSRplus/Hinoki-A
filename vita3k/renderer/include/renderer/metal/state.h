@@ -74,6 +74,7 @@ struct MetalState : public renderer::State {
     bool init() override;
     bool create(const Config &config);
     void late_init(const Config &cfg, const std::string_view game_id, MemState &mem) override;
+    void set_async_compilation(bool enable) override;
     void cleanup() override;
 
     TextureCache *get_texture_cache() override {

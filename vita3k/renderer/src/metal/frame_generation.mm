@@ -106,6 +106,8 @@ MetalFrameGenerator::MetalFrameGenerator(MetalStateImpl &impl)
     diff = make_kernel("fg_diff.comp.spv");
     if (diff)
         diff_buffer = [impl.device newBufferWithLength:16 options:MTLResourceStorageModeShared];
+    if (!diff_buffer)
+        diff = nil;
 
     MTLSamplerDescriptor *descriptor = [MTLSamplerDescriptor new];
     descriptor.minFilter = MTLSamplerMinMagFilterLinear;
@@ -140,8 +142,7 @@ void MetalFrameGenerator::create_images(uint32_t w, uint32_t h) {
     field0 = make_image(blocks(l0_w), blocks(l0_h), MTLPixelFormatRGBA16Float);
     field1 = make_image(blocks(l1_w), blocks(l1_h), MTLPixelFormatRGBA16Float);
     field2 = make_image(blocks(l1_w), blocks(l1_h), MTLPixelFormatRGBA16Float);
-    intermediate[0] = make_image(w, h, MTLPixelFormatRGBA8Unorm);
-    intermediate[1] = nil;
+    intermediate = {};
     LOG_INFO("Frame generation (Metal): {}x{} frames, motion searched at {}x{}", w, h, l1_w, l1_h);
 }
 
@@ -153,11 +154,14 @@ void MetalFrameGenerator::reset() {
     in_range_run = 0;
     out_of_range_run = 0;
     phases = 1;
+    slot_credit = 0.0;
+    previous_target = 0;
+    frames_without_slots = 0;
     static_pairs = 0;
     diff_pending = false;
 }
 
-unsigned MetalFrameGenerator::new_frame(std::chrono::steady_clock::time_point now, unsigned refresh_hz) {
+unsigned MetalFrameGenerator::new_frame(std::chrono::steady_clock::time_point now, unsigned refresh_hz, unsigned target_hz) {
     // the Vulkan renderer's FrameGenerator::new_frame
     const bool continuous = vulkan::continuous_frame_generation_enabled();
     const bool first = last_frame == std::chrono::steady_clock::time_point{};
@@ -180,6 +184,7 @@ unsigned MetalFrameGenerator::new_frame(std::chrono::steady_clock::time_point no
         repeat_current = true;
         if (interval_ms < 1800.0 / refresh_hz)
             return 0;
+        slot_credit = 0.0;
         return starting || refresh_hz < 100 ? 1 : phases;
     }
     const double sample = interval_ms == 0.0 ? dt : std::clamp(dt, interval_ms * 0.5, interval_ms * 2.0);
@@ -191,8 +196,24 @@ unsigned MetalFrameGenerator::new_frame(std::chrono::steady_clock::time_point no
     else if (interval_ms >= 3.1 * refresh_ms)
         phases = 2;
     const bool has_spare_refresh = interval_ms >= 1.8 * refresh_ms;
-    if (continuous)
-        return has_spare_refresh ? phases : 0;
+    if (continuous) {
+        const unsigned wanted = target_hz ? std::min(target_hz, refresh_hz) : refresh_hz >= 100 && phases == 2 ? 90u : refresh_hz;
+        if (wanted != previous_target) {
+            previous_target = wanted;
+            slot_credit = 0.0;
+        }
+        // Carry a fractional slot across groups. A late guest frame can use the refreshed display
+        // budget while a fast burst only spends the room actually needed by the target.
+        double desired = std::clamp(interval_ms * wanted / 1000.0 - 1.0, 0.0,
+            static_cast<double>(refresh_hz >= 100 ? max_generated : 2));
+        const double nearest = std::round(desired);
+        if (std::abs(desired - nearest) < 0.10)
+            desired = nearest;
+        slot_credit += desired;
+        const auto count = static_cast<unsigned>(slot_credit + 1e-6);
+        slot_credit = std::max(0.0, slot_credit - count);
+        return count;
+    }
 
     const bool pace_in_range = interval_ms >= (refresh_hz >= 100 ? 14.0 : min_interval_ms) && interval_ms <= max_interval_ms;
     if (pace_in_range) {
@@ -206,12 +227,9 @@ unsigned MetalFrameGenerator::new_frame(std::chrono::steady_clock::time_point no
     }
     if (!active)
         return 0;
-    return has_spare_refresh && dt >= interval_ms * 0.2 ? phases : 0;
-}
-
-double MetalFrameGenerator::presentation_interval_s(unsigned frame_count, unsigned refresh_hz) const {
-    const double spacing = std::clamp(interval_ms / frame_count - 0.8, 920.0 / refresh_hz, max_interval_ms / 2.0);
-    return spacing / 1000.0;
+    const auto allowed = target_hz && target_hz < refresh_hz
+        ? static_cast<unsigned>(std::max(0.0, std::round(interval_ms * target_hz / 1000.0) - 1.0)) : phases;
+    return has_spare_refresh && dt >= interval_ms * 0.2 ? std::min(phases, allowed) : 0;
 }
 
 void MetalFrameGenerator::dispatch(id<MTLComputeCommandEncoder> encoder, id<MTLComputePipelineState> pipeline,
@@ -227,17 +245,20 @@ void MetalFrameGenerator::dispatch(id<MTLComputeCommandEncoder> encoder, id<MTLC
     [encoder dispatchThreadgroups:MTLSizeMake((w + group - 1) / group, (h + group - 1) / group, 1) threadsPerThreadgroup:MTLSizeMake(group, group, 1)];
 }
 
-std::array<id<MTLTexture>, 2> MetalFrameGenerator::record(id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
-    uint32_t offset_y, uint32_t width, uint32_t height, unsigned generated_count) {
-    std::array<id<MTLTexture>, 2> result{};
+std::array<id<MTLTexture>, MetalFrameGenerator::max_generated> MetalFrameGenerator::record(id<MTLCommandBuffer> command_buffer, id<MTLTexture> source,
+    uint32_t offset_y, uint32_t width, uint32_t height, unsigned generated_count, bool &interpolated) {
+    std::array<id<MTLTexture>, max_generated> result{};
     if (!ok || !source || width == 0 || height == 0)
         return result;
 
     const bool continuous = vulkan::continuous_frame_generation_enabled();
     if (!generated_count && continuous) {
-        history_valid = false;
+        if (++frames_without_slots >= 2)
+            history_valid = false;
         return result;
     }
+    frames_without_slots = 0;
+    generated_count = std::min(generated_count, max_generated);
 
     // (the GPU runs the frames' work in order on one queue: the images need no waiting)
     if (diff_pending && !diff_running->load(std::memory_order_acquire)) {
@@ -250,6 +271,11 @@ std::array<id<MTLTexture>, 2> MetalFrameGenerator::record(id<MTLCommandBuffer> c
     if (width != hist_w || height != hist_h) {
         create_images(width, height);
         history_valid = false;
+        static_pairs = 0;
+    }
+    if (!hist[0] || !hist[1] || !luma0[0] || !luma0[1] || !luma1[0] || !luma1[1] || !field0 || !field1 || !field2) {
+        LOG_WARN_ONCE("Frame generation (Metal): texture allocation failed, presenting the game frame");
+        return result;
     }
 
     const int target = 1 - newest;
@@ -310,25 +336,26 @@ std::array<id<MTLTexture>, 2> MetalFrameGenerator::record(id<MTLCommandBuffer> c
 
     if (still && !repeat_current) {
         [encoder endEncoding];
-        if (generated_count) {
-            result[0] = hist[target];
-            if (generated_count == 2)
-                result[1] = hist[target];
-        }
+        std::fill_n(result.begin(), generated_count, hist[target]);
         return result;
     }
     if (!make || repeat_current) {
         [encoder endEncoding];
-        if (generated_count && continuous) {
-            result[0] = hist[target];
-            if (generated_count == 2)
-                result[1] = hist[target];
-        }
+        if (continuous)
+            std::fill_n(result.begin(), generated_count, hist[target]);
         return result;
     }
-    if (generated_count == 2 && !intermediate[1])
-        intermediate[1] = make_image(hist_w, hist_h, MTLPixelFormatRGBA8Unorm);
-
+    for (unsigned i = 0; i < generated_count; ++i) {
+        if (!intermediate[i])
+            intermediate[i] = make_image(hist_w, hist_h, MTLPixelFormatRGBA8Unorm);
+        if (!intermediate[i]) {
+            [encoder endEncoding];
+            if (continuous)
+                std::fill_n(result.begin(), generated_count, hist[target]);
+            return result;
+        }
+    }
+    interpolated = true;
     // motion: coarse, then finer from it
     params = Params{};
     params.src_size[0] = static_cast<int32_t>(l0_w);
@@ -354,7 +381,7 @@ std::array<id<MTLTexture>, 2> MetalFrameGenerator::record(id<MTLCommandBuffer> c
     params.dst_size[1] = static_cast<int32_t>(blocks(l1_h));
     dispatch(encoder, smooth, { field1, nil, nil }, field2, blocks(l1_w), blocks(l1_h), &params);
 
-    for (unsigned i = 0; i < generated_count && i < 2; ++i) {
+    for (unsigned i = 0; i < generated_count; ++i) {
         params = Params{};
         params.src_size[0] = static_cast<int32_t>(i + 1);
         params.src_size[1] = static_cast<int32_t>(generated_count + 1);
