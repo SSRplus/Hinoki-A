@@ -31,7 +31,7 @@
 extern "C" {
 #endif
 
-#define NRC_ABI 2
+#define NRC_ABI 3
 
 // The guest's registers while recompiled code runs: the layout of recompiler/rt.h's Cpu (the library checks it)
 typedef struct NrcCpu {
@@ -71,6 +71,18 @@ typedef struct NrcCheck {
     uint8_t bytes[16];
 } NrcCheck;
 
+// One piece of recompiled code: the game's executable, or one of the modules it runs with (the system libraries it
+// links, its own modules). The library was made for each at a fixed load address: Hinoki loads the module there.
+typedef struct NrcModInfo {
+    const char *name; // "eboot", or the module's name
+    const char *file; // lower-case file name Hinoki's loader sees ("libc.suprx", "god.self"); "" for the executable
+    uint32_t base; // address of its p_vaddr 0 (the executable: where it is linked)
+    uint32_t size; // bytes from base to the end of its last segment
+    uint32_t core; // 1: the rest depends on it being the right one (the executable, libc): if it is not, nothing runs natively
+    uint32_t check_count;
+    const NrcCheck *checks;
+} NrcModInfo;
+
 typedef struct NrcModule {
     uint32_t abi;
     uint32_t cpu_size; // sizeof(NrcCpu) as the library sees it
@@ -84,8 +96,8 @@ typedef struct NrcModule {
     int (*mode_of)(uint32_t addr);
     // Runs fn on this host thread: `thread` is what `call` gets back, tpidruro the guest thread's TLS pointer
     void (*run)(void *thread, uint32_t tpidruro, NrcGuestFn fn, NrcCpu *c);
-    const NrcCheck *checks;
-    uint32_t check_count;
+    const NrcModInfo *mods;
+    uint32_t mod_count;
     uint32_t function_count;
 } NrcModule;
 

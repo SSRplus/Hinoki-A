@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Hinoki's recompile mode (experimental): turns one game's own code into libnativ_recomp.dylib, from the player's
+# Hinoki's recompile mode (experimental): turns one game's code (its executable, its modules, the system libraries it links) into libnativ_recomp.dylib, from the player's
 # copy, with the Nativ recompiler (SSRplus/nativ-SP-GE2RBiOS). Only the recompiler is used: no Nativ runtime, window,
 # graphics, sound, input, SDL, FFmpeg or firmware. build-ios.sh embeds the library in the IPA (RECOMP_CORE_DIR).
 #
 # Usage: .ci/build-recomp-ios.sh <out-dir>
 # Environment:
-#   RECOMP_DL_DIR        folder with game.zip (downloaded by the workflow's first step)
+#   RECOMP_DL_DIR        folder with firmware.zip and game.zip (downloaded by the workflow's first step)
 #   RECOMP_NATIV_REPO    owner/name of the Nativ checkout   (default SSRplus/nativ-SP-GE2RBiOS)
 #   RECOMP_NATIV_REF     commit, tag or branch of it        (default: its default branch)
 #   RECOMP_TITLE         the game's title id                (default PCSE00789)
@@ -22,12 +22,14 @@ export ATIV_DUMP="$work/library"
 
 mkdir -p "$work" "$ATIV_DUMP"
 
-echo "::group::game.zip"
-[[ -f "$dl/game.zip" ]] || { echo "::error::game.zip was not downloaded"; exit 1; }
-[[ $(head -c 2 "$dl/game.zip") == PK ]] || { echo "::error::game.zip is not a zip file: the link must download the file itself (not a web page)"; exit 1; }
-mkdir -p "$work/in/game"
-bsdtar -xf "$dl/game.zip" -C "$work/in/game"
-rm -f "$dl/game.zip"
+echo "::group::firmware.zip and game.zip"
+for n in firmware game; do
+    [[ -f "$dl/$n.zip" ]] || { echo "::error::$n.zip was not downloaded"; exit 1; }
+    [[ $(head -c 2 "$dl/$n.zip") == PK ]] || { echo "::error::$n.zip is not a zip file: the link must download the file itself (not a web page)"; exit 1; }
+    mkdir -p "$work/in/$n"
+    bsdtar -xf "$dl/$n.zip" -C "$work/in/$n"
+    rm -f "$dl/$n.zip"
+done
 [[ -d "$work/in/game/app/$title" ]] || { echo "::error::game.zip has no app/$title folder (is recomp_title right?)"; ls "$work/in/game"; exit 1; }
 echo "::endgroup::"
 
@@ -46,7 +48,7 @@ python3 -m venv "$nativ/.venv"
 echo "::endgroup::"
 
 set +e
-"$nativ/.venv/bin/python" -u "$repo_root/vita3k/ios/recomp/nativ/build_recomp.py" --nativ "$nativ" --game "$work/in/game" --out "$out" 2>&1 | tee "$out/build.log"
+"$nativ/.venv/bin/python" -u "$repo_root/vita3k/ios/recomp/nativ/build_recomp.py" --nativ "$nativ" --firmware "$work/in/firmware" --game "$work/in/game" --out "$out" 2>&1 | tee "$out/build.log"
 status=${PIPESTATUS[0]}
 set -e
 rm -rf "$work/in" "$ATIV_DUMP"

@@ -9,8 +9,9 @@ Nothing of the Nativ runtime (window, UI, SDL, audio, kernel, GPU, saves) is in 
 
 ## How a run works
 
-- The game loads exactly as always (Hinoki's loader puts the eboot and the firmware modules in guest memory, at the same
-  addresses Nativ recompiled for). The original code stays in guest memory.
+- The game loads exactly as always. The recompiled code was made for fixed addresses (the executable at 0x81000000, each
+  module at its own base): Hinoki's module loader (`set_module_base_hook` in load_self.cpp) puts each module there,
+  segment by segment at base + p_vaddr. The original code stays in guest memory, so dynarmic can run it anywhere.
 - `cpu::run()` (vita3k/cpu/src/cpu.cpp) asks an optional hook first. `ios/recomp/recomp.cpp` looks the thread's PC up in the
   library's function table. Found (and ARM/Thumb mode matches): the recompiled function runs on the thread's own host
   stack. Not found: dynarmic runs as usual, so un-recompiled code, firmware libraries and anything missed just work.
@@ -23,9 +24,10 @@ Nothing of the Nativ runtime (window, UI, SDL, audio, kernel, GPU, saves) is in 
 
 ## Safety nets
 
-- The library carries 16-byte samples of the game's code; at the first recompiled function they are compared with the
-  installed game. Another version (an update patch, cheats, mods) switches the mode off for the session: normal emulation
-  and a message, never a crash.
+- The library carries 16-byte samples of the code of each piece (the executable, every module). The executable and libc
+  (the pieces the others use by address) are checked before anything runs natively: if they are not the ones the code was
+  made from (another game version, another firmware) the mode is off for the session, with a message. Every other module
+  is checked the first time its code is about to run, and a module that does not match just keeps running emulated.
 - Every launch resets the backend; closing a game returns to the library as for any game (nothing calls `exit()`).
 
 ## Limits
@@ -39,7 +41,8 @@ Nothing of the Nativ runtime (window, UI, SDL, audio, kernel, GPU, saves) is in 
 ## Building
 
 `.ci/build-recomp-ios.sh` (called by the iOS workflow when `recomp_game_url` is given): downloads happen first in the job;
-`nativ/build_recomp.py` trims Nativ's pack to the game's own code (no firmware libraries are recompiled), runs Nativ's
-import/analyze/recompile, compiles the generated C with `nrc_shim.c` and the function/sample tables, and links
+`nativ/build_recomp.py` takes Nativ's pack as it is (the executable, LOAD_MODULES, the system libraries in MODULES) minus the
+graphics driver libraries libgxm/libgpu, which Hinoki's renderer replaces; runs Nativ's firmware/import/analyze/recompile,
+compiles the generated C with `nrc_shim.c` and the module/function/sample tables, and links
 `libnativ_recomp.dylib` exporting only `nrc_module` (`nrc_abi.h` is the contract). The IPA holds code made from the player's
 copy, so the workflow uploads it to a draft release, never to a public artifact.

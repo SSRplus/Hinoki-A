@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Hinoki's recompile mode: turns a game's own code into libnativ_recomp.dylib, on a Mac runner.
 
-  build_recomp.py --nativ <Nativ checkout> --game <folder with app/<title id>[, patch/<title id>]> --out <folder>
+  build_recomp.py --nativ <Nativ checkout> --firmware <folder with PSVUPDAT.PUP> --game <folder with app/<title id>[, patch/<title id>]> --out <folder>
 
 Uses the Nativ recompiler (SSRplus/nativ-SP-GE2RBiOS: decrypt, analysis, ARM/Thumb to C) and nothing else of Nativ: no kernel,
 graphics, sound, input, window or save system, no SDL, FFmpeg or SPIRV-Cross. Whatever the game asks of the console goes back to
-Hinoki, which serves it for every other game too (vita3k/ios/recomp/nativ/nrc_shim.c is the whole glue). The firmware libraries
-(libc, libgxm, ...) are not recompiled either: Hinoki runs them as it always does.
+Hinoki, which serves it for every other game too (vita3k/ios/recomp/nativ/nrc_shim.c is the whole glue).
+
+What is recompiled is everything of the game's that runs: its executable, the modules it ships (LOAD_MODULES) and the system
+libraries it links (libc, libfios2, ...), exactly as Nativ's pack lists them, except the graphics driver libraries (libgxm,
+libgpu), which are Hinoki's renderer's business: Hinoki draws with its own. Hinoki loads each module at the address it was
+recompiled for.
 
 Output:
-  <out>/libnativ_recomp.dylib   the game's recompiled functions. No game file, no data: its code, made from the player's copy
+  <out>/libnativ_recomp.dylib   the recompiled code. No game file, no data: code made from the player's copy
 """
 import argparse
 import concurrent.futures as cf
@@ -26,6 +30,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ABI_DIR = os.path.dirname(HERE)          # vita3k/ios/recomp: nrc_abi.h
 CHECKS = 512                             # samples of the game's code the library carries
 SDK_MIN = "15.0"
+# the graphics driver: Hinoki draws with its own renderer, not with the console's libraries
+SKIP_MODULES = ("libgxm_es4", "libgpu_es4")
+SAMPLES_PER_MODULE = 96
+CORE_MODULES = ("libc",)
 
 
 def say(s):
@@ -44,29 +52,37 @@ def run(cmd, **kw):
 
 
 def trim_pack(root, title):
-    """The pack, for Hinoki: only the game's own code. The firmware libraries (MODULES) and the modules the game loads
-    (LOAD_MODULES) run in Hinoki's emulation, so they are not recompiled; their seeds go with them."""
+    """The pack for Hinoki: Nativ's, without the graphics driver libraries. The modules after them move up in the list, and a
+    module's address is its place in the list, so the pack's seeds (function addresses in the modules) move with them."""
     path = os.path.join(root, "packs", title, "pack.toml")
     text = open(path, encoding="utf-8").read()
-    changed = 0
-
-    def sub(pattern, repl):
-        nonlocal text, changed
-        text, n = re.subn(pattern, repl, text, flags=re.M)
-        changed += n
-
-    sub(r'^MODULES = ".*"$', 'MODULES = ""')
-    sub(r'^LOAD_MODULES = ".*"$', 'LOAD_MODULES = ""')
-    m = re.search(r'^FUNCTION_SEEDS = "(.*)"$', text, re.M)
-    if m:
-        keep = [s for s in m.group(1).split() if 0x81000000 <= int(s.split(":")[0], 16) < 0x88000000]
-        sub(r'^FUNCTION_SEEDS = ".*"$', 'FUNCTION_SEEDS = "%s"' % " ".join(keep))
-    if changed < 2:
-        die(f"{path} is not the pack this script was written for (MODULES/LOAD_MODULES not found): update build_recomp.py")
+    m = re.search(r'^MODULES = "(.*)"$', text, re.M)
+    s = re.search(r'^FUNCTION_SEEDS = "(.*)"$', text, re.M)
+    if not m:
+        die(f"{path} is not the pack this script was written for (no MODULES): update build_recomp.py")
+    mods = m.group(1).split()
+    dropped = [i for i, name in enumerate(mods) if name in SKIP_MODULES]
+    keep = [name for name in mods if name not in SKIP_MODULES]
+    text = text.replace(m.group(0), 'MODULES = "%s"' % " ".join(keep))
+    if s and dropped:
+        out = []
+        for seed in s.group(1).split():
+            addr = int(seed.split(":")[0], 16)
+            slot = (addr - 0x88000000) >> 24 if 0x88000000 <= addr < 0xFFE00000 else -1
+            if slot in dropped:
+                continue
+            if slot >= 0:
+                slot2 = slot - sum(1 for d in dropped if d < slot)
+                addr = (addr & 0xFFFFFF) + 0x88000000 + (slot2 << 24)
+                seed = "0x%x:%s" % (addr, seed.split(":", 1)[1]) if ":" in seed else "0x%x" % addr
+            out.append(seed)
+        text = text.replace(s.group(0), 'FUNCTION_SEEDS = "%s"' % " ".join(out))
     open(path, "w", encoding="utf-8", newline="\n").write(text)
+    say(f"modules: {' '.join(keep)} (and the game's own, from LOAD_MODULES); not recompiled: {' '.join(SKIP_MODULES)}")
 
 
 def elf_segments(path):
+    """(bytes, [(vaddr, file offset, filesz, memsz)]) of a 32-bit ELF's loadable segments"""
     d = open(path, "rb").read()
     if d[:4] != b"\x7fELF" or d[4] != 1:
         die(f"{path} is not a 32-bit ELF")
@@ -74,55 +90,83 @@ def elf_segments(path):
     phentsize, phnum = struct.unpack_from("<HH", d, 42)
     segs = []
     for i in range(phnum):
-        p_type, off, vaddr, _paddr, filesz, _memsz, _flags, _align = struct.unpack_from("<8I", d, phoff + i * phentsize)
-        if p_type == 1 and filesz:
-            segs.append((vaddr, off, filesz))
+        p_type, off, vaddr, _paddr, filesz, memsz, _flags, _align = struct.unpack_from("<8I", d, phoff + i * phentsize)
+        if p_type == 1 and memsz:
+            segs.append((vaddr, off, filesz, memsz))
     if not segs:
         die(f"{path} has no loadable segment")
     return d, segs
 
 
-def make_tables(g, elf, out_c):
-    """nrc_tables.c: the functions the recompiler made (address order, ARM or Thumb) and 16 bytes of the game's code at some
-    of them, which Hinoki compares with the installed game's before it runs any of the code"""
-    sources = sorted(glob.glob(os.path.join(g.OUT, g.BASE + ".c")) + glob.glob(os.path.join(glob.escape(g.OUT), g.BASE + "_part*.c")))
+ARM_RE = re.compile(r"int recomp_is_arm(?:_\w+)?\(uint32_t a\) \{(.*?)default:", re.S)
+CASE_RE = re.compile(r"case 0x([0-9a-f]+)u:")
+FN_RE = re.compile(r"case 0x([0-9a-f]+)u: return fn_[0-9a-f]+;")
+
+
+def c_string(s):
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def make_tables(g, out_c):
+    """nrc_tables.c: what the recompiler made, piece by piece (the executable, then each module): where it is loaded, how far
+    it reaches, its functions (address order, ARM or Thumb) and 16-byte samples of its code, which Hinoki compares with
+    what it has loaded before it runs any of that code. Returns the generated sources."""
+    sources = sorted(glob.glob(os.path.join(glob.escape(g.OUT), "*.c")))
     if not sources:
         die(f"no generated code in {g.OUT}")
     entries, arm = set(), set()
-    fn_re = re.compile(r"case 0x([0-9a-f]+)u: return fn_[0-9a-f]+;")
-    arm_re = re.compile(r"int recomp_is_arm\(uint32_t a\) \{(.*?)default:", re.S)
-    case_re = re.compile(r"case 0x([0-9a-f]+)u:")
     for f in sources:
         text = open(f, encoding="utf-8", errors="replace").read()
-        entries.update(int(x, 16) for x in fn_re.findall(text))
-        for blk in arm_re.findall(text):
-            arm.update(int(x, 16) for x in case_re.findall(blk))
+        entries.update(int(x, 16) for x in FN_RE.findall(text))
+        for blk in ARM_RE.findall(text):
+            arm.update(int(x, 16) for x in CASE_RE.findall(blk))
     if not entries:
-        die("the generated code has no function table (recomp_lookup): the recompiler's output changed; build_recomp.py needs updating")
+        die("the generated code has no function tables (recomp_lookup): the recompiler's output changed; build_recomp.py needs updating")
     entries = sorted(entries)
-    data, segs = elf_segments(elf)
 
-    def sample(addr):
-        for vaddr, off, filesz in segs:
-            if vaddr <= addr and addr + 16 <= vaddr + filesz:
-                return data[off + addr - vaddr: off + addr - vaddr + 16]
-        return None
+    # the pieces: (name, file Hinoki's loader sees, base, elf, core)
+    pieces = [("eboot", "", None, os.path.join(g.W, "elf", g.ELF), True)]
+    for i, m in enumerate(g.ALL):
+        rel = g.LPATH[m] if m in g.LPATH else m + ".suprx"
+        pieces.append((m, rel.replace("\\", "/").lower(), g.mod_base(i), g.modelf(m), m in CORE_MODULES))
 
-    readable = [(a, s) for a in entries for s in [sample(a)] if s is not None]
-    if len(readable) < 16:
-        die("the game's code could not be read at its functions' addresses")
-    step = max(1, len(readable) // CHECKS)
-    chosen = readable[::step][:CHECKS]
-    if chosen[-1] != readable[-1] and len(chosen) < CHECKS:
-        chosen.append(readable[-1])
+    infos = []
+    for name, rel, base, elf, core in pieces:
+        if not os.path.isfile(elf):
+            die(f"{elf} (the code of {name}) is missing")
+        data, segs = elf_segments(elf)
+        delta = 0 if base is None else base
+        lo = min(v for v, _o, _f, _m in segs) + delta
+        hi = max(v + m for v, _o, _f, m in segs) + delta
+        if base is not None:
+            lo = base
+        def sample(addr):
+            for vaddr, off, filesz, _m in segs:
+                a0 = vaddr + delta
+                if a0 <= addr and addr + 16 <= a0 + filesz:
+                    return data[off + addr - a0: off + addr - a0 + 16]
+            return None
+        inside = [a for a in entries if lo <= a < hi]
+        readable = [(a, s) for a in inside for s in [sample(a)] if s is not None]
+        step = max(1, len(readable) // SAMPLES_PER_MODULE)
+        chosen = readable[::step][:SAMPLES_PER_MODULE]
+        infos.append((name, rel, lo, hi - lo, core, chosen, len(inside)))
+
     with open(out_c, "w", newline="\n") as f:
         f.write('#include "nrc_abi.h"\n')
         f.write("const uint32_t nrc_fn_entries[] = {%s};\n" % ",".join("0x%xu" % a for a in entries))
         f.write("const uint8_t nrc_fn_arm[] = {%s};\n" % ",".join("1" if a in arm else "0" for a in entries))
         f.write("const uint32_t nrc_fn_count = %d;\n" % len(entries))
-        f.write("const NrcCheck nrc_checks[] = {\n%s};\n" % "".join("{0x%xu,{%s}},\n" % (a, ",".join(str(x) for x in s)) for a, s in chosen))
-        f.write("const uint32_t nrc_check_count = %d;\n" % len(chosen))
-    say(f"{len(entries)} recompiled functions ({sum(1 for a in entries if a in arm)} ARM), {len(chosen)} code samples")
+        for i, (_n, _r, _b, _s, _c, chosen, _cnt) in enumerate(infos):
+            f.write("static const NrcCheck checks_%d[] = {%s{0,{0}}};\n" % (i, "".join("{0x%xu,{%s}}," % (a, ",".join(str(x) for x in s)) for a, s in chosen)))
+        f.write("const NrcModInfo nrc_mods[] = {\n")
+        for i, (n, r, b, s, c, chosen, _cnt) in enumerate(infos):
+            f.write("{%s,%s,0x%xu,0x%xu,%d,%d,checks_%d},\n" % (c_string(n), c_string(r), b, s, 1 if c else 0, len(chosen), i))
+        f.write("};\n")
+        f.write("const uint32_t nrc_mod_count = %d;\n" % len(infos))
+    for n, r, b, s, c, chosen, cnt in infos:
+        say(f"  {n:34} {b:#010x} +{s:#x}  {cnt:6} functions, {len(chosen)} samples{'  (core)' if c else ''}")
+    say(f"{len(entries)} recompiled functions in {len(infos)} pieces ({sum(1 for a in entries if a in arm)} ARM)")
     return sources
 
 
@@ -136,6 +180,7 @@ def memory_gb():
 def main():
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--nativ", required=True)
+    a.add_argument("--firmware", required=True)
     a.add_argument("--game", required=True)
     a.add_argument("--out", required=True)
     o = a.parse_args()
@@ -149,7 +194,9 @@ def main():
     out = os.path.abspath(o.out)
     os.makedirs(out, exist_ok=True)
 
-    say("::group::the game")
+    say("::group::firmware (the system libraries the game links) and the game")
+    b.firmware(os.path.abspath(o.firmware))
+    shutil.rmtree(o.firmware, ignore_errors=True)
     trim_pack(root, title)
     b.add_game(os.path.abspath(o.game), os.environ["ATIV_DUMP"])
     shutil.rmtree(o.game, ignore_errors=True)
@@ -170,7 +217,9 @@ def main():
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work)
     tables = os.path.join(work, "nrc_tables.c")
-    generated = make_tables(g, elf, tables)
+    generated = make_tables(g, tables)
+    if len(generated) > 4000:
+        die('unexpectedly many generated files')
 
     sdk = subprocess.run(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], capture_output=True, text=True).stdout.strip()
     cc = subprocess.run(["xcrun", "--sdk", "iphoneos", "-f", "clang"], capture_output=True, text=True).stdout.strip()

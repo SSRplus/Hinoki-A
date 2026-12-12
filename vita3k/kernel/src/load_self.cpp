@@ -35,6 +35,7 @@
 #include <miniz.h>
 #include <self.h>
 
+#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <fstream>
@@ -497,6 +498,12 @@ static bool load_exports(SceKernelModuleInfo *kernel_module_info, const sce_modu
 /**
  * \return Negative on failure
  */
+static std::atomic<ModuleBaseHook> module_base_hook{ nullptr };
+
+void set_module_base_hook(ModuleBaseHook hook) {
+    module_base_hook.store(hook, std::memory_order_release);
+}
+
 SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std::string &self_path, const fs::path &dump_path) {
     // JITs kept for reuse must not run code compiled for what was at these addresses before
     note_guest_code_changed();
@@ -558,6 +565,10 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
     // log elf header
     LOG_TRACE("ELF Header: e_type: {}, e_machine: {}, e_version: {}, e_entry: {}, e_phoff: {}, e_shoff: {}, e_flags: {}, e_ehsize: {}, e_phentsize: {}, e_phnum: {}, e_shentsize: {}, e_shnum: {}, e_shstrndx: {}",
         log_hex(elf.e_type), log_hex(elf.e_machine), log_hex(elf.e_version), log_hex(elf.e_entry), log_hex(elf.e_phoff), log_hex(elf.e_shoff), log_hex(elf.e_flags), log_hex(elf.e_ehsize), log_hex(elf.e_phentsize), log_hex(elf.e_phnum), log_hex(elf.e_shentsize), log_hex(elf.e_shnum), log_hex(elf.e_shstrndx));
+
+    uint32_t fixed_base = 0;
+    if (const ModuleBaseHook hook = module_base_hook.load(std::memory_order_acquire))
+        fixed_base = hook(self_path);
 
     bool isRelocatable;
     if (elf.e_type == ET_SCE_EXEC) {
@@ -640,7 +651,13 @@ SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std
                 Address segment_address = 0;
                 auto alloc_name = fmt::format("{}:seg{}", self_path, seg_index);
 
-                segment_address = try_alloc_at(mem, seg_header.p_vaddr, seg_header.p_memsz, alloc_name.c_str());
+                if (isRelocatable && fixed_base) {
+                    segment_address = try_alloc_at(mem, fixed_base + seg_header.p_vaddr, seg_header.p_memsz, alloc_name.c_str());
+                    if (!segment_address)
+                        LOG_WARN("Recomp: could not load {} at its recompiled address {:#x}", self_path, fixed_base + seg_header.p_vaddr);
+                }
+                if (!segment_address)
+                    segment_address = try_alloc_at(mem, seg_header.p_vaddr, seg_header.p_memsz, alloc_name.c_str());
 
                 if (!segment_address) {
                     if (isRelocatable) { // Try allocating somewhere else

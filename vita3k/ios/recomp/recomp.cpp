@@ -9,8 +9,10 @@
 #include <cpu/functions.h>
 #include <cpu/state.h>
 #include <emuenv/state.h>
+#include <kernel/load_self.h>
 #include <kernel/state.h>
 #include <kernel/thread/thread_state.h>
+#include <mem/functions.h>
 #include <mem/state.h>
 #include <util/log.h>
 
@@ -20,12 +22,15 @@
 
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace stdfs = std::filesystem;
 
@@ -163,25 +168,67 @@ void switch_off(const std::string &why) {
     g_state.store(3, std::memory_order_release);
 }
 
-// Is the game installed in Hinoki the one the code was made from? (16 bytes of its code at a few hundred functions)
-// Runs once, when the first recompiled function is about to run, so the game's code is in memory by then.
-void verify(const uint8_t *mem) {
-    const NrcModule &m = *g_lib.mod;
+// Per piece of recompiled code (the executable, each module): 0 not checked yet, 1 matches the installed game, 2 does not
+constexpr uint32_t MAX_MODS = 160;
+std::atomic<int> g_mod_state[MAX_MODS];
+
+// Where the recompiled build wants each module loaded (the load hook below): lower-case file name -> base
+uint32_t module_base_for(const std::string &path) {
+    if (g_state.load(std::memory_order_acquire) == 0 || !g_lib.mod)
+        return 0;
+    std::string name = path.substr(path.find_last_of("/:\\") == std::string::npos ? 0 : path.find_last_of("/:\\") + 1);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    for (uint32_t i = 0; i < g_lib.mod->mod_count; i++) {
+        const NrcModInfo &mi = g_lib.mod->mods[i];
+        if (mi.file[0] && name == mi.file)
+            return mi.base;
+    }
+    return 0;
+}
+
+// Is what Hinoki has loaded for this module the one the code was made from? (16 bytes of its code at some functions.)
+// Returns 1 yes, 2 no, 0 it is not loaded (yet)
+int check_module(const MemState &mem, const NrcModInfo &mi) {
+    if (!mi.check_count || !is_valid_addr_range_size(mem, mi.base, mi.size ? mi.size : 1))
+        return 0;
+    const uint8_t *const base = mem.memory.get();
     uint32_t bad = 0, first_bad = 0;
-    for (uint32_t i = 0; i < m.check_count; i++) {
-        if (std::memcmp(mem + m.checks[i].addr, m.checks[i].bytes, sizeof m.checks[i].bytes) != 0) {
+    for (uint32_t i = 0; i < mi.check_count; i++) {
+        if (std::memcmp(base + mi.checks[i].addr, mi.checks[i].bytes, sizeof mi.checks[i].bytes) != 0) {
             if (!bad)
-                first_bad = m.checks[i].addr;
+                first_bad = mi.checks[i].addr;
             bad++;
         }
     }
-    if (bad) {
-        switch_off(fmt::format("the installed game's code is not the one the recompiled build was made from ({} of {} samples differ, first at {:#x}; build {})",
-            bad, m.check_count, first_bad, m.build_id));
-        return;
+    // (a handful of samples can hold a word the loader rewrote: a relocation. A different build differs everywhere)
+    if (bad * 10 > mi.check_count) {
+        LOG_ERROR("Recomp: {} is not the build the recompiled code was made from ({} of {} samples differ, first at {:#x})", mi.name, bad, mi.check_count, first_bad);
+        return 2;
     }
-    LOG_INFO("Recomp: {} recompiled functions ({} code samples match the installed game, build {})", m.function_count, m.check_count, m.build_id);
-    g_state.store(2, std::memory_order_release);
+    LOG_INFO("Recomp: {} matches ({} of {} code samples)", mi.name, mi.check_count - bad, mi.check_count);
+    return 1;
+}
+
+// The modules everything depends on (the executable, libc) must be loaded and right before anything runs natively
+// (their variables are used by address): wrong, and the whole mode is off; not loaded yet, not yet. 1 ready
+bool core_ready(const MemState &mem) {
+    const NrcModule &m = *g_lib.mod;
+    bool ready = true;
+    for (uint32_t i = 0; i < m.mod_count; i++) {
+        if (!m.mods[i].core || g_mod_state[i].load(std::memory_order_acquire) == 1)
+            continue;
+        const int r = check_module(mem, m.mods[i]);
+        if (r == 2) {
+            g_mod_state[i].store(2, std::memory_order_release);
+            switch_off(fmt::format("{} is not the one the recompiled build was made from (build {})", m.mods[i].name, m.build_id));
+            return false;
+        }
+        if (r == 1)
+            g_mod_state[i].store(1, std::memory_order_release);
+        else
+            ready = false;
+    }
+    return ready;
 }
 
 bool native_run(CPUState &state, CPUStop &stop) {
@@ -209,11 +256,34 @@ bool native_run(CPUState &state, CPUStop &stop) {
     if (!fn || (arm != 0) == thumb)
         return false;
 
+    // which piece of the build it belongs to
+    uint32_t idx = m.mod_count;
+    for (uint32_t i = 0; i < m.mod_count; i++) {
+        if (addr >= m.mods[i].base && addr - m.mods[i].base < m.mods[i].size) {
+            idx = i;
+            break;
+        }
+    }
+    if (idx >= m.mod_count || idx >= MAX_MODS)
+        return false;
+
     if (mode == 1) {
         std::lock_guard<std::mutex> lock(g_check_mutex);
-        if (g_state.load(std::memory_order_acquire) == 1)
-            verify(state.mem->memory.get());
+        if (g_state.load(std::memory_order_acquire) == 1 && core_ready(*state.mem)) {
+            LOG_INFO("Recomp: running natively (build {})", m.build_id);
+            g_state.store(2, std::memory_order_release);
+        }
         if (g_state.load(std::memory_order_acquire) != 2)
+            return false;
+    }
+    if (g_mod_state[idx].load(std::memory_order_acquire) != 1) {
+        std::lock_guard<std::mutex> lock(g_check_mutex);
+        if (g_mod_state[idx].load(std::memory_order_acquire) == 0) {
+            const int r = check_module(*state.mem, m.mods[idx]);
+            if (r)
+                g_mod_state[idx].store(r, std::memory_order_release);
+        }
+        if (g_mod_state[idx].load(std::memory_order_acquire) != 1)
             return false;
     }
 
@@ -284,15 +354,25 @@ void begin_session(EmuEnvState &emuenv, const std::string &title_id) {
     set_native_run_hook(nullptr);
     g_state.store(0, std::memory_order_release);
     g_initialized = false;
+    for (auto &s : g_mod_state)
+        s.store(0, std::memory_order_relaxed);
+    set_module_base_hook(nullptr);
     g_host_thread_stack_size.store(0, std::memory_order_relaxed);
     if (!wanted(title_id))
         return;
+
+    load_library();
+    if (!g_lib.mod || g_lib.mod->mod_count == 0 || g_lib.mod->mod_count > MAX_MODS) {
+        LOG_ERROR("Recomp: {}", g_lib.error.empty() ? std::string("the recompiled build has no code") : g_lib.error);
+        return;
+    }
 
     g_env = &emuenv;
     // recompiled functions are C functions with big frames, on the host thread of the guest thread
     g_host_thread_stack_size.store(32u * 1024 * 1024, std::memory_order_relaxed);
     g_state.store(1, std::memory_order_release);
     set_native_run_hook(&native_run);
+    set_module_base_hook(&module_base_for);
     LOG_INFO("Recomp: recompile mode for {} (the game, its saves and its settings are Hinoki's own)", title_id);
 }
 

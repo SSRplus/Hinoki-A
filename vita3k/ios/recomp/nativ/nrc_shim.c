@@ -34,8 +34,8 @@ _Static_assert(offsetof(Cpu, stop) == offsetof(NrcCpu, stop), "Cpu stop");
 extern const uint32_t nrc_fn_entries[]; /* the recompiled functions' entry addresses, ascending */
 extern const uint8_t nrc_fn_arm[]; /* 1 for an ARM function, 0 for Thumb, one per entry */
 extern const uint32_t nrc_fn_count;
-extern const NrcCheck nrc_checks[];
-extern const uint32_t nrc_check_count;
+extern const NrcModInfo nrc_mods[];
+extern const uint32_t nrc_mod_count;
 /* generated: the code itself */
 extern int recomp_is_arm(uint32_t a);
 extern const char *recomp_import_name(uint32_t a);
@@ -107,6 +107,43 @@ enum { F_NONE = 0,
     F_STRNLEN,
     F_STRCMP,
     F_STRNCMP };
+/* ---- the modules: each registers itself (generated code, a constructor) when the library loads ---- */
+#define MAX_REG 160
+static struct {
+    const char *name;
+    GuestFn (*lookup)(uint32_t);
+    const char *(*import_name)(uint32_t);
+    int (*is_arm)(uint32_t);
+} reg[MAX_REG];
+static unsigned reg_count;
+static int mod_reg[MAX_REG]; /* nrc_mods[i] -> reg[], -1: the executable's own tables */
+static int bound;
+void recomp_register_module(const char *name, GuestFn (*lookup)(uint32_t), const char *(*import_name)(uint32_t), int (*is_arm)(uint32_t)) {
+    if (reg_count < MAX_REG) {
+        reg[reg_count].name = name;
+        reg[reg_count].lookup = lookup;
+        reg[reg_count].import_name = import_name;
+        reg[reg_count].is_arm = is_arm;
+        reg_count++;
+    }
+}
+/* the piece of the build that holds addr, or -1 */
+static int mod_at(uint32_t addr) {
+    if (!bound) { /* (the registrations are all done before the first lookup: they run when the library loads) */
+        for (uint32_t i = 0; i < nrc_mod_count && i < MAX_REG; i++) {
+            mod_reg[i] = -1;
+            for (unsigned j = 0; j < reg_count; j++)
+                if (!strcmp(reg[j].name, nrc_mods[i].name))
+                    mod_reg[i] = (int)j;
+        }
+        bound = 1;
+    }
+    for (uint32_t i = 0; i < nrc_mod_count && i < MAX_REG; i++)
+        if (addr - nrc_mods[i].base < nrc_mods[i].size)
+            return (int)i;
+    return -1;
+}
+
 static int fast_kind(const char *n) {
     static const struct {
         const char *name;
@@ -144,7 +181,9 @@ static int fast_external(Cpu *c, uint32_t addr) {
     if (__atomic_load_n(&cache[h].addr, __ATOMIC_ACQUIRE) == a)
         kind = cache[h].kind;
     else {
-        const char *n = recomp_import_name(a);
+        const int mi = mod_at(a);
+        const char *n = mi < 0 ? 0 : mod_reg[mi] < 0 ? recomp_import_name(a)
+                                                     : reg[mod_reg[mi]].import_name(a);
         kind = n ? fast_kind(n) : F_NONE;
         cache[h].kind = kind; /* (a racing thread writes the same answer) */
         __atomic_store_n(&cache[h].addr, a, __ATOMIC_RELEASE);
@@ -186,9 +225,19 @@ static int mod_init(const NrcHost *h, uint8_t *mem) {
     return 0;
 }
 static NrcGuestFn mod_lookup(uint32_t addr, int *arm) {
-    GuestFn f = recomp_lookup(addr);
-    if (f && arm)
-        *arm = recomp_is_arm(addr);
+    const int mi = mod_at(addr);
+    if (mi < 0)
+        return 0;
+    GuestFn f;
+    if (mod_reg[mi] < 0) {
+        f = recomp_lookup(addr);
+        if (f && arm)
+            *arm = recomp_is_arm(addr);
+    } else {
+        f = reg[mod_reg[mi]].lookup(addr);
+        if (f && arm)
+            *arm = reg[mod_reg[mi]].is_arm(addr);
+    }
     return (NrcGuestFn)f;
 }
 static int mod_mode_of(uint32_t addr) {
@@ -225,14 +274,14 @@ static const NrcModule module = {
     .lookup = mod_lookup,
     .mode_of = mod_mode_of,
     .run = mod_run,
-    .checks = nrc_checks,
-    .check_count = 0,
+    .mods = nrc_mods,
+    .mod_count = 0,
     .function_count = 0,
 };
 const NrcModule *nrc_module(void) {
     static NrcModule m;
     m = module;
-    m.check_count = nrc_check_count;
+    m.mod_count = nrc_mod_count;
     m.function_count = nrc_fn_count;
     return &m;
 }

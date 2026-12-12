@@ -20,11 +20,17 @@
 #include <util/fs.h>
 #include <util/types.h>
 
+#include <cstdint>
 #include <string>
 
 struct KernelState;
 struct MemState;
 struct KernelModule;
+
+// Recompile mode: a module whose recompiled code was made for a fixed load address is loaded there (its segments at
+// base + p_vaddr). The hook answers a module's path with that base, 0 for any other module.
+using ModuleBaseHook = uint32_t (*)(const std::string &self_path);
+void set_module_base_hook(ModuleBaseHook hook);
 
 SceUID load_self(KernelState &kernel, MemState &mem, const void *self, const std::string &self_path, const fs::path &dump_path);
 int unload_self(KernelState &kernel, MemState &mem, KernelModule &module);
