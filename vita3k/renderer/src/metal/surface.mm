@@ -63,6 +63,7 @@ static uint64_t swizzle_key(const vk::ComponentMapping &mapping) {
 }
 
 id<MTLTexture> SurfaceCache::view_of(ColorSurface &surface, MTLPixelFormat format, const vk::ComponentMapping &swizzle) {
+    const std::lock_guard lock(view_mutex);
     if (format == surface.pixel_format && is_identity(swizzle))
         return surface.texture;
     if (bytes_per_texel(format) != bytes_per_texel(surface.pixel_format)) {
@@ -95,6 +96,7 @@ static ColorSurface *find_containing(std::map<Address, std::unique_ptr<ColorSurf
 }
 
 ColorSurface *SurfaceCache::retrieve_color_for_framebuffer(const SceGxmColorSurface &color, uint64_t scene) {
+    const std::lock_guard lock(color_mutex);
     const Address address = color.data.address();
     const float res = impl->state.res_multiplier;
     const uint32_t original_width = color.width;
@@ -201,6 +203,7 @@ DepthSurface *SurfaceCache::retrieve_depth_for_framebuffer(Address address, uint
 
 id<MTLTexture> SurfaceCache::retrieve_color_as_texture(const SceGxmTexture &texture, SceGxmColorBaseFormat base_format,
     id<MTLCommandBuffer> copy_commands, uint64_t scene, id<MTLTexture> current_target) {
+    const std::lock_guard lock(color_mutex);
     const Address address = texture.data_addr << 2;
     ColorSurface *found = find_containing(colors, address);
     if (!found)
@@ -354,6 +357,9 @@ id<MTLTexture> SurfaceCache::retrieve_color_as_texture(const SceGxmTexture &text
 }
 
 id<MTLTexture> SurfaceCache::retrieve_for_presentation(Address address, uint32_t pitch, uint32_t &width, uint32_t &height, uint32_t &offset_y) {
+    if (!pitch || pitch > UINT32_MAX / 4)
+        return nil;
+    const std::lock_guard lock(color_mutex);
     ColorSurface *found = find_containing(colors, address);
     if (!found)
         return nil;
@@ -378,10 +384,12 @@ id<MTLTexture> SurfaceCache::retrieve_for_presentation(Address address, uint32_t
 }
 
 void SurfaceCache::new_frame(uint64_t frame) {
+    const std::lock_guard lock(color_mutex);
     frame_now = frame;
 }
 
 void SurfaceCache::cleanup() {
+    const std::lock_guard lock(color_mutex);
     colors.clear();
     depths.clear();
 }

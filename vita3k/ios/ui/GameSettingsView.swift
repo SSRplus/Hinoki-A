@@ -55,8 +55,20 @@ enum FrameGeneration {
         if VitaSession.titleId == titleId { v3k_set_frame_generation_continuous(on) }
     }
 
-    /// Applies the game's two settings (at launch)
+    static func metalTarget(for titleId: String) -> UInt32 {
+        let value = UserDefaults.standard.integer(forKey: "v3k.metalFGTarget.\(titleId)")
+        return [60, 90, 120].contains(value) ? UInt32(value) : 0
+    }
+
+    static func setMetalTarget(_ hz: UInt32, for titleId: String) {
+        UserDefaults.standard.set(Int(hz), forKey: "v3k.metalFGTarget.\(titleId)")
+        if VitaSession.titleId == titleId { v3k_set_metal_frame_generation_target(hz) }
+    }
+
     static func apply(for titleId: String) {
+        // Frame generation follows the game (60 FPS out): 90/120 Hz targets need the app-wide 120 Hz
+        // flag, kept off (heat), so a target saved by an earlier preview is ignored
+        v3k_set_metal_frame_generation_target(0)
         v3k_set_frame_generation_continuous(isContinuous(for: titleId))
         v3k_set_frame_generation(isOn(for: titleId))
     }

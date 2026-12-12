@@ -1246,3 +1246,26 @@
 "That save state is empty or damaged." = "该即时存档为空或已损坏。";
 "That save state was made by a different version of the 3DS core and can't be loaded." = "该即时存档由其他版本的 3DS 核心创建，无法读取。";
 "Running inside LiveContainer: enable JIT from LiveContainer or StikDebug. For StikDebug, turn on Use LiveContainer's Bundle ID in LiveContainer's settings." = "正在 LiveContainer 中运行：请通过 LiveContainer 或 StikDebug 启用 JIT。使用 StikDebug 时，请在 LiveContainer 的设置中打开“Use LiveContainer's Bundle ID”。";
+
+/* 3DS controller mapping */
+"Analog sticks" = "摇杆";
+"Controller mapping" = "手柄映射";
+"Default" = "默认";
+"Guide, quick-state chords and the fast-forward shortcut keep their existing bindings." = "主页键、快速存档组合键和快进快捷键保持原有设置。";
+"Invert C-stick Y" = "反转 C 摇杆 Y 轴";
+"Invert Circle Pad Y" = "反转圆形摇杆 Y 轴";
+"Physical buttons" = "实体按键";
+"Reset controller mapping" = "重置手柄映射";
+"Swap Circle Pad and C-stick" = "交换圆形摇杆和 C 摇杆";
+"Unassigned" = "未分配";
+"Use a touch layout for this game" = "为此游戏使用单独的触屏布局";
+"With the game layout on, use Edit layout from the in-game menu to move or resize its touch controls." = "开启游戏布局后，可在游戏菜单中使用“编辑布局”移动或调整触屏按键。";
+"Keep and preload shaders" = "保留并预载着色器";
+"D-pad up" = "方向键上";
+"D-pad down" = "方向键下";
+"D-pad left" = "方向键左";
+"D-pad right" = "方向键右";
+"Start / Menu" = "Start / 菜单";
+"Select / Options" = "Select / 选项";
+"Select" = "Select";
+"JIT ready" = "JIT 已就绪";

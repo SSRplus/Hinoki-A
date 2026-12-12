@@ -168,6 +168,7 @@ bool MetalState::create(const Config &config) {
     impl->presenter.layer = metal_layer;
     if (!impl->presenter.init(*impl))
         return false;
+    init_overlay_font_dirs();
 
     // what an unset texture unit reads
     {
@@ -220,6 +221,7 @@ void MetalState::late_init(const Config &cfg, const std::string_view game_id, Me
     if (cfg.current_config.memory_mapping != "disabled")
         LOG_INFO("Metal renderer: GPU memory mapping is not supported yet, the game's data is copied for each draw");
     texture_cache.init(true, texture_folder(), game_id);
+    impl->pipelines.disk_cache_enabled = cfg.current_config.shader_cache;
     LOG_INFO("Using the Metal renderer (experimental)");
 }
 
@@ -269,6 +271,8 @@ void MetalState::set_screen_filter(const std::string_view &filter) {
 void MetalState::apply_screen_filter(const std::string_view &filter) {
     impl->presenter.filter = std::string(filter);
     impl->presenter.metalfx_failed = false;
+    impl->presenter.scalers = {};
+    impl->presenter.needs_redraw = true;
     LOG_INFO("Metal renderer screen filter: {}", filter.empty() ? "Bilinear" : std::string(filter));
 }
 
@@ -293,9 +297,11 @@ void MetalState::precompile_shader(const ShadersHash &hash) {
 }
 
 void MetalState::preclose_action() {
+    save_caches();
 }
 
 void MetalState::save_caches() {
+    impl->pipelines.save_archive();
 }
 
 } // namespace renderer::metal

@@ -107,10 +107,11 @@ enum LibraryHost {
         }
     }
 
+    /// JIT setup pauses the app for about a second while the debugger works: the "Setting up JIT" card
+    /// fades in first (it used to freeze on the last frame, then jump straight into the library), and
+    /// fades out with a short "JIT ready" when it's done
     private static func requestJIT() {
-        v3k_jit_request()
-        model.reloadJIT()
-        startMusicWhenJITIsReady()
+        model.setUpJIT { _ in startMusicWhenJITIsReady() }
     }
 
     private static var watchingForJIT = false
@@ -140,7 +141,7 @@ enum LibraryHost {
                 return
             }
             let interval = 0.2
-            if v3k_jit_preparing() {
+            if v3k_jit_preparing() || model.settingUpJIT {
                 // a setup is running: look again after it (it may fail and need another)
                 DispatchQueue.main.asyncAfter(deadline: .now() + interval) { check() }
                 return
