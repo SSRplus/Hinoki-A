@@ -388,7 +388,14 @@ static void sync_texture_impl(MetalContext &context, MemState &mem, std::size_t 
     }
 
     if (view) {
-        cache.cache_and_bind_sampler(texture, false, false);
+        // A surface of 32-bit floats is point sampled when the GPU can't filter it (Apple A11), and an
+        // F32F32 one always: God Eater 2 Rage Burst keeps packed words in it and the Vita reads them
+        // untouched (see the Vulkan renderer)
+        const MTLPixelFormat view_format = view.pixelFormat;
+        const bool is_float32 = view_format == MTLPixelFormatR32Float || view_format == MTLPixelFormatRG32Float
+            || view_format == MTLPixelFormatRGBA32Float;
+        const bool force_nearest = view_format == MTLPixelFormatRG32Float || (is_float32 && !impl.device.supports32BitFloatFiltering);
+        cache.cache_and_bind_sampler(texture, false, false, force_nearest);
     } else {
         cache.cache_and_bind_texture(texture, mem);
         if (cache.impl->current)

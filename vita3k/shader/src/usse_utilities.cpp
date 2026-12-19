@@ -217,6 +217,24 @@ static spv::Id create_constant_vector_or_scalar(spv::Builder &b, spv::Id constan
     return b.createCompositeConstruct(b.makeVectorType(b.getTypeId(constant), comp_count), oprs);
 }
 
+// Whether each component of a float is a NaN, decided on its bits. The fragment shaders run with Metal's
+// fast math on iOS, where the compiler may assume that no NaN exists and fold OpIsNan to false: the games
+// that keep packed data in float registers (God Eater 2 Rage Burst) would then see their NaN words clamped
+// to a finite value. A bit test cannot be folded away.
+static spv::Id make_is_nan_from_bits(spv::Builder &b, spv::Id value) {
+    const int comp_count = b.isVector(value) ? b.getNumComponents(value) : 1;
+    const spv::Id type_u32 = b.makeUintType(32);
+    const spv::Id type_uint = (comp_count > 1) ? b.makeVectorType(type_u32, comp_count) : type_u32;
+    const spv::Id type_bool = (comp_count > 1) ? b.makeVectorType(b.makeBoolType(), comp_count) : b.makeBoolType();
+
+    const spv::Id bits = b.createUnaryOp(spv::OpBitcast, type_uint, value);
+    const spv::Id magnitude = b.createBinOp(spv::OpBitwiseAnd, type_uint, bits,
+        create_constant_vector_or_scalar(b, b.makeUintConstant(0x7fffffffu), comp_count));
+    // an exponent of all ones with a non zero mantissa
+    return b.createBinOp(spv::OpUGreaterThan, type_bool, magnitude,
+        create_constant_vector_or_scalar(b, b.makeUintConstant(0x7f800000u), comp_count));
+}
+
 static spv::Function *make_fx10_pack_func(spv::Builder &b, const SpirvUtilFunctions &utils, const FeatureState &features) {
     std::vector<std::vector<spv::Decoration>> decorations;
 
@@ -496,7 +514,8 @@ static spv::Function *make_f16_pack_func(spv::Builder &b, const SpirvUtilFunctio
     const spv::Id half_min = b.makeFloatConstant(-65504.0f);
     const spv::Id saturated = b.createBuiltinCall(type_f32_v2, utils.std_builtins, GLSLstd450FClamp,
         { extracted, b.makeCompositeConstant(type_f32_v2, { half_min, half_min }), b.makeCompositeConstant(type_f32_v2, { half_max, half_max }) });
-    const spv::Id is_nan = b.createUnaryOp(spv::OpIsNan, b.makeVectorType(b.makeBoolType(), 2), extracted);
+    // a NaN keeps being one (tested on the bits, so that fast math can't fold it away)
+    const spv::Id is_nan = make_is_nan_from_bits(b, extracted);
     extracted = b.createTriOp(spv::OpSelect, type_f32_v2, is_nan, extracted, saturated);
 
     // use packHalf2x16
@@ -1609,6 +1628,54 @@ spv::Id convert_to_int(spv::Builder &b, const SpirvUtilFunctions &utils, spv::Id
         opr = b.createBuiltinCall(opr_type, utils.std_builtins, GLSLstd450FClamp, { opr, range_begin_vec, range_end_vec });
         opr = b.createBinOp(spv::OpFMul, opr_type, opr, normalizer_vec);
         opr = b.createBuiltinCall(opr_type, utils.std_builtins, GLSLstd450Round, { opr });
+    } else {
+        // VPCK without scaling saturates to the range of its destination and turns a NaN into 0 (the
+        // hardware does, and nativ-SP's reference implementation of it too). Without this a result above
+        // the range wraps inside the 8 or 16-bit lane it is inserted into: an HDR value of 260 comes out
+        // as 4. God Eater 2 Rage Burst packs its lit colors this way, so skin turned yellow and white
+        // marble got black spots wherever the light went above 1.0.
+        float lower = 0.0f;
+        float upper = 0.0f;
+        switch (type) {
+        case DataType::UINT8:
+        case DataType::O8:
+            lower = 0.0f;
+            upper = 255.0f;
+            break;
+        case DataType::INT8:
+            lower = -128.0f;
+            upper = 127.0f;
+            break;
+        case DataType::UINT16:
+            lower = 0.0f;
+            upper = 65535.0f;
+            break;
+        case DataType::INT16:
+            lower = -32768.0f;
+            upper = 32767.0f;
+            break;
+        // the largest floats that still fit in a 32-bit integer (4294967295 and 2147483647 round up past it)
+        case DataType::UINT32:
+            lower = 0.0f;
+            upper = 4294967040.0f;
+            break;
+        case DataType::INT32:
+            lower = -2147483648.0f;
+            upper = 2147483520.0f;
+            break;
+        default:
+            break;
+        }
+
+        if (lower != upper) {
+            const spv::Id is_nan = make_is_nan_from_bits(b, opr);
+            const spv::Id zero_vec = create_constant_vector_or_scalar(b, b.makeFloatConstant(0.0f), comp_count);
+            const spv::Id lower_vec = create_constant_vector_or_scalar(b, b.makeFloatConstant(lower), comp_count);
+            const spv::Id upper_vec = create_constant_vector_or_scalar(b, b.makeFloatConstant(upper), comp_count);
+
+            opr = b.createTriOp(spv::OpSelect, opr_type, is_nan, zero_vec, opr);
+            opr = b.createBuiltinCall(opr_type, utils.std_builtins, GLSLstd450FClamp, { opr, lower_vec, upper_vec });
+        }
     }
 
     if (!is_uint) {

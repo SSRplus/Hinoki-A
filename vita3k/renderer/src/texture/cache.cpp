@@ -970,7 +970,7 @@ void TextureCache::keep_within_budget(const TextureCacheInfo *keep) {
     gpu_memory::texture_budget().store(effective_budget, std::memory_order_relaxed);
 }
 
-int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool is_depth, bool has_mipmaps) {
+int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool is_depth, bool has_mipmaps, bool force_nearest) {
     uint32_t compact_repr = 0;
     if (gxm_texture.texture_type() != SCE_GXM_TEXTURE_LINEAR_STRIDED) {
         compact_repr = 0b01
@@ -994,6 +994,7 @@ int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool 
     is_depth &= !support_depth_linear_filtering;
     compact_repr |= (static_cast<uint32_t>(is_depth) << 23);
     compact_repr |= (static_cast<uint32_t>(has_mipmaps) << 24);
+    compact_repr |= (static_cast<uint32_t>(force_nearest) << 25);
 
     auto it = sampler_lookup.find(compact_repr);
     if (it != sampler_lookup.end()) {
@@ -1013,7 +1014,7 @@ int TextureCache::cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool 
     sampler_lookup[compact_repr] = info;
 
     info->value = compact_repr;
-    configure_sampler(info->index, gxm_texture, is_depth, has_mipmaps);
+    configure_sampler(info->index, gxm_texture, is_depth || force_nearest, has_mipmaps);
     last_bound_sampler_index = info->index;
     return last_bound_sampler_index;
 }

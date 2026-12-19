@@ -92,6 +92,11 @@ struct VKTextureCache : public TextureCache {
         return samplers[last_bound_sampler_index];
     }
 
+    // whether the GPU filters this format linearly: the 32-bit float formats are not filterable on every
+    // Apple GPU (A11), and sampling them with a linear filter anyway returns garbage. Asked once per format
+    bool format_supports_linear_filter(vk::Format format);
+    std::vector<std::pair<vk::Format, bool>> linear_filter_support;
+
     void cleanup();
 };
 

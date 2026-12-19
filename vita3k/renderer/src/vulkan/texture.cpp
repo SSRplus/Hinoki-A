@@ -168,7 +168,14 @@ void sync_texture(VKContext &context, MemState &mem, std::size_t index, SceGxmTe
     if (lookup_result.has_value()) {
         // get the sampler now
         // surfaces have a single level
-        context.state.texture_cache.cache_and_bind_sampler(texture, is_depth_surface, false);
+        // A surface of 32-bit floats is sampled with point filters when the GPU can't filter it (an Apple A11
+        // returned garbage patches for God Eater 2 Rage Burst, which asks for bilinear), and an F32F32 one
+        // always: games keep packed words in it (God Eater 2 Rage Burst) and the Vita reads them untouched,
+        // blending two words gives a third one that was never written
+        const bool force_nearest = !is_depth_surface
+            && (lookup_result->format == vk::Format::eR32G32Sfloat
+                || !context.state.texture_cache.format_supports_linear_filter(lookup_result->format));
+        context.state.texture_cache.cache_and_bind_sampler(texture, is_depth_surface, false, force_nearest);
     } else {
         context.state.texture_cache.cache_and_bind_texture(texture, mem);
         auto &image = context.state.texture_cache.current_texture->texture;
@@ -688,6 +695,18 @@ void VKTextureCache::upload_done() {
     is_texture_transfer_ready = false;
 }
 
+bool VKTextureCache::format_supports_linear_filter(vk::Format format) {
+    for (const auto &[known_format, supported] : linear_filter_support) {
+        if (known_format == format)
+            return supported;
+    }
+
+    const vk::FormatProperties properties = state.physical_device.getFormatProperties(format);
+    const bool supported = static_cast<bool>(properties.optimalTilingFeatures & vk::FormatFeatureFlagBits::eSampledImageFilterLinear);
+    linear_filter_support.emplace_back(format, supported);
+    return supported;
+}
+
 void VKTextureCache::configure_sampler(size_t index, const SceGxmTexture &texture, bool no_linear, bool has_mipmaps) {
     vk::Sampler &sampler = samplers[index];
     if (sampler) {
@@ -713,7 +732,8 @@ void VKTextureCache::configure_sampler(size_t index, const SceGxmTexture &textur
     vk::SamplerCreateInfo sampler_info{
         .magFilter = texture::translate_filter(mag_filter),
         .minFilter = texture::translate_filter(min_filter),
-        .mipmapMode = texture.mip_filter ? vk::SamplerMipmapMode::eLinear : vk::SamplerMipmapMode::eNearest,
+        // blending two levels is a linear filter too
+        .mipmapMode = (texture.mip_filter && !no_linear) ? vk::SamplerMipmapMode::eLinear : vk::SamplerMipmapMode::eNearest,
         .addressModeU = texture::translate_address_mode(uaddr),
         .addressModeV = texture::translate_address_mode(vaddr),
         .addressModeW = vk::SamplerAddressMode::eRepeat,

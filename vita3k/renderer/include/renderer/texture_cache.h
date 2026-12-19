@@ -207,7 +207,10 @@ public:
 
     // is called by cache_and_bind_texture if use_sampler_cache is set to true
     // has_mipmaps: the bound image has more than one level (anisotropy is applied only then)
-    int cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool is_depth = false, bool has_mipmaps = true);
+    // force_nearest: sample with point filters whatever the texture asks for, for an image whose texels
+    // are data rather than colors (a render target of 32-bit floats a game fills with packed words) or that
+    // the GPU can't filter
+    int cache_and_bind_sampler(const SceGxmTexture &gxm_texture, bool is_depth = false, bool has_mipmaps = true, bool force_nearest = false);
 
     // look at the texture folder and update the available imported / exported hashes
     void refresh_available_textures();
